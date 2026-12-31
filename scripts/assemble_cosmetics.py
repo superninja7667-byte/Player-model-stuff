@@ -36,6 +36,17 @@ def extract_zip(zip_path, destination):
     return destination
 
 SUPPORTED = {".glb", ".gltf", ".fbx", ".blend", ".obj", ".dae"}
+def extract_nested_archives(folder):
+    # Some source bundles wrap the actual FBX/GLB inside one or more ZIP files.
+    for _ in range(5):
+        nested_archives = list(folder.rglob("*.zip"))
+        if not nested_archives:
+            return
+        for archive_path in nested_archives:
+            destination = archive_path.parent / archive_path.stem
+            extract_zip(archive_path, destination)
+            archive_path.unlink()
+
 def choose_model(folder, cosmetic=False):
     candidates = []
     for p in folder.rglob("*"):
@@ -143,6 +154,7 @@ for datablocks in (bpy.data.meshes, bpy.data.curves, bpy.data.materials, bpy.dat
     pass
 
 player_dir = extract_zip(PLAYER_ZIP, WORK / "player")
+extract_nested_archives(player_dir)
 player_model = choose_model(player_dir, cosmetic=False)
 player_objects = import_asset(player_model)
 player_meshes = [o for o in player_objects if o.type == "MESH"]
@@ -275,5 +287,6 @@ try:
 except Exception as exc:
     log(f"Preview render skipped: {type(exc).__name__}: {exc}")
 
+log("COSMETIC_BUILD_COMPLETE")
 (OUT / "assembly-report.txt").write_text("\n".join(report) + "\n", encoding="utf-8")
 print("COSMETIC_BUILD_COMPLETE")
