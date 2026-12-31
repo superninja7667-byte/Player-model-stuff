@@ -4,7 +4,7 @@ import zipfile
 import math
 import numpy as np
 from pathlib import Path
-from mathutils import Vector
+from mathutils import Vector, Quaternion
 from mathutils.bvhtree import BVHTree
 
 ROOT = Path(os.environ.get("GITHUB_WORKSPACE", ".")).resolve()
@@ -357,9 +357,11 @@ if (src_center - dst_center).length > 0.02:
 source_armature.data.pose_position = 'POSE'
 log(f'ARMATURE POSE POSITION: {source_armature.data.pose_position}; deform bones={sum(1 for bone in source_armature.data.bones if bone.use_deform)}')
 
-# Parent the new mesh to the original armature and re-create its deformation modifier.
+# Keep the mesh in its imported world transform and bind it through the
+# Armature modifier only. This prevents the rig object transform being inherited
+# twice when the OBJ came from a separate DCC export.
 user_body_world = user_body.matrix_world.copy()
-user_body.parent = source_armature
+user_body.parent = None
 user_body.matrix_world = user_body_world
 source_armature_modifier = next((m for m in source_body.modifiers if m.type == 'ARMATURE'), None)
 armature_modifier = user_body.modifiers.new('Gilla Armature', 'ARMATURE')
@@ -628,7 +630,7 @@ for title, archive_path, label in COSMETICS:
     final_cosmetic_bounds = bounds(cosmetic_meshes)
     bounds_text(label + " FINAL", final_cosmetic_bounds)
 
-# Validate actual deformation using both bone rotations and translations.
+# Validate actual deformation using a strong quaternion rotation and translation.
 scene = bpy.context.scene
 original_frame = scene.frame_current
 bpy.context.view_layer.update()
@@ -639,52 +641,42 @@ before_pose = [evaluated_body.matrix_world @ vertex.co for vertex in evaluated_m
 evaluated_body.to_mesh_clear()
 test_group_name = deform_groups[0][0]
 pose_test_bone = source_armature.pose.bones.get(test_group_name)
-if pose_test_bone is None or not source_armature.data.bones[test_group_name].use_deform:
+if pose_test_bone is None:
     raise RuntimeError('No weighted deform bone found for the rig pose test.')
 saved_basis = pose_test_bone.matrix_basis.copy()
 saved_mode = pose_test_bone.rotation_mode
 saved_constraints = [(constraint, constraint.mute) for constraint in pose_test_bone.constraints]
 for constraint, old_mute in saved_constraints:
     constraint.mute = True
-deformation_tests = []
-for axis in range(3):
-    pose_test_bone.matrix_basis = saved_basis.copy()
-    pose_test_bone.rotation_mode = 'XYZ'
-    test_rotation = pose_test_bone.rotation_euler.copy()
-    test_rotation[axis] += 0.65
-    pose_test_bone.rotation_euler = test_rotation
-    bpy.context.view_layer.update()
-    scene.frame_set(original_frame)
-    depsgraph = bpy.context.evaluated_depsgraph_get()
-    evaluated_body = user_body.evaluated_get(depsgraph)
-    evaluated_mesh = evaluated_body.to_mesh()
-    after_pose = [evaluated_body.matrix_world @ vertex.co for vertex in evaluated_mesh.vertices]
-    evaluated_body.to_mesh_clear()
-    moved = max(((a - b).length for a, b in zip(before_pose, after_pose)), default=0.0)
-    deformation_tests.append(('rotation_' + str(axis), moved))
-for axis in range(3):
-    test_basis = saved_basis.copy()
-    test_basis.translation[axis] += 0.25
-    pose_test_bone.matrix_basis = test_basis
-    bpy.context.view_layer.update()
-    scene.frame_set(original_frame)
-    depsgraph = bpy.context.evaluated_depsgraph_get()
-    evaluated_body = user_body.evaluated_get(depsgraph)
-    evaluated_mesh = evaluated_body.to_mesh()
-    after_pose = [evaluated_body.matrix_world @ vertex.co for vertex in evaluated_mesh.vertices]
-    evaluated_body.to_mesh_clear()
-    moved = max(((a - b).length for a, b in zip(before_pose, after_pose)), default=0.0)
-    deformation_tests.append(('translation_' + str(axis), moved))
+pose_test_bone.rotation_mode = 'QUATERNION'
+pose_test_bone.rotation_quaternion = Quaternion((0.0, 0.0, 1.0), 1.0)
+bpy.context.view_layer.update()
+bone_matrix_rotation = pose_test_bone.matrix.copy()
+depsgraph = bpy.context.evaluated_depsgraph_get()
+evaluated_body = user_body.evaluated_get(depsgraph)
+evaluated_mesh = evaluated_body.to_mesh()
+after_rotation = [evaluated_body.matrix_world @ vertex.co for vertex in evaluated_mesh.vertices]
+evaluated_body.to_mesh_clear()
+rotation_delta = max(((a - b).length for a, b in zip(before_pose, after_rotation)), default=0.0)
+pose_test_bone.matrix_basis = saved_basis
+pose_test_bone.rotation_mode = saved_mode
+pose_test_bone.location.x += 0.35
+bpy.context.view_layer.update()
+depsgraph = bpy.context.evaluated_depsgraph_get()
+evaluated_body = user_body.evaluated_get(depsgraph)
+evaluated_mesh = evaluated_body.to_mesh()
+after_translation = [evaluated_body.matrix_world @ vertex.co for vertex in evaluated_mesh.vertices]
+evaluated_body.to_mesh_clear()
+translation_delta = max(((a - b).length for a, b in zip(before_pose, after_translation)), default=0.0)
 pose_test_bone.matrix_basis = saved_basis
 for constraint, old_mute in saved_constraints:
     constraint.mute = old_mute
-pose_test_bone.rotation_mode = saved_mode
 bpy.context.view_layer.update()
 scene.frame_set(original_frame)
-deformation = max((value for mode, value in deformation_tests), default=0.0)
-log(f'RIG POSE TEST: bone={pose_test_bone.name}; group_vertices={deform_groups[0][1]}; tests={deformation_tests}; max_vertex_displacement={deformation:.6f}; armature_world={tuple(source_armature.matrix_world.translation)}')
+deformation = max(rotation_delta, translation_delta)
+log(f'RIG POSE TEST: bone={pose_test_bone.name}; group_vertices={deform_groups[0][1]}; rotation_delta={rotation_delta:.6f}; translation_delta={translation_delta:.6f}; bone_matrix={tuple(bone_matrix_rotation.translation)}')
 if deformation < 0.0001:
-    raise RuntimeError('Rig pose test failed: no rotation or translation on the transferred deform bone moved the OBJ mesh.')
+    raise RuntimeError('Rig pose test failed: transferred vertex groups are not deforming the OBJ body.')
 body_armature_modifiers = sum(1 for modifier in user_body.modifiers if modifier.type == 'ARMATURE')
 log(f'RIG RESTORED: bones={len(source_armature.data.bones)}; body armature modifiers={body_armature_modifiers}; actions={len(bpy.data.actions)}')
 # Select only player objects that belong to the active view layer.
