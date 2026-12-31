@@ -591,39 +591,22 @@ belly_texture = belly_nodes.new('ShaderNodeTexImage')
 belly_texture.location = (-180, 80)
 belly_texture.image = bpy.data.images.new('Gilla_Belly_Texture', width=512, height=512, alpha=True)
 
-# Multi-scale non-periodic grain gives the brown patch a soft fur texture instead
-# of the obvious checker pattern from the earlier sine-wave tile.
-texture_rng = np.random.default_rng(20261231)
-def smooth_noise(grid, out_height=512, out_width=512):
-    y = np.linspace(0.0, grid.shape[0] - 1.0, out_height)
-    x = np.linspace(0.0, grid.shape[1] - 1.0, out_width)
-    y0 = np.floor(y).astype(np.int32)
-    x0 = np.floor(x).astype(np.int32)
-    y1 = np.minimum(y0 + 1, grid.shape[0] - 1)
-    x1 = np.minimum(x0 + 1, grid.shape[1] - 1)
-    fy = (y - y0)[:, None]
-    fx = (x - x0)[None, :]
-    top = grid[y0[:, None], x0[None, :]] * (1.0 - fx) + grid[y0[:, None], x1[None, :]] * fx
-    bottom = grid[y1[:, None], x0[None, :]] * (1.0 - fx) + grid[y1[:, None], x1[None, :]] * fx
-    return top * (1.0 - fy) + bottom * fy
-
-coarse_noise = smooth_noise(texture_rng.random((24, 24)))
-medium_noise = smooth_noise(texture_rng.random((96, 96)))
-fur_streaks = smooth_noise(texture_rng.random((512, 112)))
-fine_noise = texture_rng.random((512, 512))
-shade_map = np.clip(
-    0.52
-    + (coarse_noise - 0.5) * 0.26
-    + (medium_noise - 0.5) * 0.20
-    + (fur_streaks - 0.5) * 0.16
-    + (fine_noise - 0.5) * 0.08,
-    0.0, 1.0
-)
+# Reuse the actual fine fur detail from the original albedo's belly island,
+# then tint it warm brown. This preserves the game's real fur grain.
+belly_source_crop = source_pixels[700:985, 570:795, :3]
+belly_source_gray = np.mean(belly_source_crop, axis=2)
+belly_gray_resized = smooth_noise(belly_source_gray, 512, 512)
+belly_gray_median = float(np.median(belly_gray_resized))
+belly_gray_std = max(float(np.std(belly_gray_resized)), 1e-6)
+belly_fur_detail = np.clip((belly_gray_resized - belly_gray_median) / belly_gray_std, -2.0, 2.0)
+belly_fine_rng = np.random.default_rng(20261231)
+belly_fine_grain = belly_fine_rng.normal(0.0, 1.0, (512, 512))
 belly_pixels = np.empty((512, 512, 4), dtype=np.float32)
-belly_pixels[:, :, 0] = 0.13 + shade_map * 0.154
-belly_pixels[:, :, 1] = 0.10 + shade_map * 0.13
-belly_pixels[:, :, 2] = 0.08 + shade_map * 0.10
+belly_pixels[:, :, 0] = (54.0 + belly_fur_detail * 7.0 + belly_fine_grain * 1.4) / 255.0
+belly_pixels[:, :, 1] = (44.0 + belly_fur_detail * 6.0 + belly_fine_grain * 1.2) / 255.0
+belly_pixels[:, :, 2] = (35.0 + belly_fur_detail * 5.0 + belly_fine_grain * 1.0) / 255.0
 belly_pixels[:, :, 3] = 1.0
+
 belly_texture.image.pixels.foreach_set(belly_pixels.ravel())
 belly_texture.image.filepath_raw = str(OUT / 'Gilla_Belly_Texture.png')
 belly_texture.image.file_format = 'PNG'
