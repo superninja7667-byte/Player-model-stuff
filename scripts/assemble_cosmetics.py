@@ -191,6 +191,33 @@ for obj in [o for o in player_objects if o.type == "MESH"]:
 if not player_meshes:
     raise RuntimeError("The selected player asset imported without any visible mesh objects.")
 
+# Repair external image references from the original source bundle before any
+# export. The native .blend lives beside the original textures in the nested ZIP.
+texture_roots = [player_model.parent, player_dir]
+relinked = 0
+for image_data in bpy.data.images:
+    if image_data.source not in {"FILE", "GENERATED"} or image_data.packed_file:
+        continue
+    image_name = Path(bpy.path.abspath(image_data.filepath)).name or Path(image_data.name).name
+    if not image_name:
+        continue
+    found = None
+    for texture_root in texture_roots:
+        matches = list(texture_root.rglob(image_name))
+        if matches:
+            found = matches[0]
+            break
+    if found:
+        image_data.filepath = str(found.resolve())
+        try:
+            image_data.reload()
+            relinked += 1
+            log(f"RELINKED TEXTURE: {image_data.name} -> {found.relative_to(ROOT)}")
+        except Exception as exc:
+            log(f"TEXTURE RELOAD FAILED: {image_data.name}: {type(exc).__name__}: {exc}")
+    else:
+        log(f"TEXTURE NOT FOUND: {image_data.name} ({image_data.filepath})")
+
 player_bounds = bounds(player_meshes)
 bounds_text("PLAYER", player_bounds)
 pmin, pmax, pdim = player_bounds
@@ -301,6 +328,19 @@ if active_player is not None:
 # Use a render engine supported by the build's Blender version.
 bpy.context.scene.render.engine = "BLENDER_WORKBENCH"
 
+# Pack every used image into the project so it remains textured after download.
+try:
+    bpy.ops.file.pack_all()
+    log(f"PACKED IMAGES: {sum(1 for image_data in bpy.data.images if image_data.packed_file)} / {len(bpy.data.images)}")
+except Exception as exc:
+    log(f"IMAGE PACK FAILED: {type(exc).__name__}: {exc}")
+
+for material in bpy.data.materials:
+    image_nodes = []
+    if material.use_nodes and material.node_tree:
+        image_nodes = [node.image.name for node in material.node_tree.nodes if node.type == "TEX_IMAGE" and node.image]
+    log(f"MATERIAL: {material.name}; nodes={material.use_nodes}; images={image_nodes}")
+
 # Save native Blender project.
 blend_path = OUT / "gilla-monkey-with-cosmetics.blend"
 bpy.ops.wm.save_as_mainfile(filepath=str(blend_path))
@@ -314,16 +354,44 @@ log(f"Exported GLB: {glb_path.name}")
 # Render a simple front-facing preview for a visual check.
 try:
     scene = bpy.context.scene
-    scene.render.engine = "BLENDER_WORKBENCH"
-    scene.render.resolution_x = 1000
-    scene.render.resolution_y = 1000
+    # EEVEE previews actual Principled materials and image textures. Workbench
+    # preview mode only shows grayscale material/texture approximations.
+    try:
+        scene.render.engine = "BLENDER_EEVEE"
+    except Exception:
+        scene.render.engine = "BLENDER_WORKBENCH"
+        scene.display.shading.light = "STUDIO"
+        scene.display.shading.color_type = "MATERIAL"
+        scene.display.shading.show_shadows = True
+        scene.display.shading.show_cavity = True
+        scene.display.shading.cavity_type = "BOTH"
+        scene.display.shading.background_type = "WORLD"
+    scene.render.resolution_x = 1200
+    scene.render.resolution_y = 1200
     scene.render.resolution_percentage = 100
-    scene.display.shading.light = "STUDIO"
-    scene.display.shading.color_type = "TEXTURE"
-    scene.display.shading.show_shadows = True
-    scene.display.shading.show_cavity = True
-    scene.display.shading.cavity_type = "BOTH"
-    scene.display.shading.background_type = "WORLD"
+    scene.render.image_settings.color_mode = "RGBA"
+    scene.render.film_transparent = False
+    scene.view_settings.view_transform = "Standard"
+    # A simple studio setup gives the monkey readable colors and soft shadows.
+    world = scene.world or bpy.data.worlds.new("Cosmetic Preview World")
+    scene.world = world
+    world.use_nodes = True
+    world.node_tree.nodes["Background"].inputs["Color"].default_value = (0.035, 0.045, 0.065, 1.0)
+    world.node_tree.nodes["Background"].inputs["Strength"].default_value = 0.45
+    def add_area_light(name, location, energy, size, color):
+        light_data = bpy.data.lights.new(name, type="AREA")
+        light_data.energy = energy
+        light_data.shape = "DISK"
+        light_data.size = size
+        light_data.color = color
+        light_obj = bpy.data.objects.new(name, light_data)
+        scene.collection.objects.link(light_obj)
+        light_obj.location = location
+        light_obj.rotation_euler = (Vector(((pmin.x+pmax.x)*0.5, (pmin.y+pmax.y)*0.5, (pmin.z+pmax.z)*0.5)) - light_obj.location).to_track_quat("-Z", "Y").to_euler()
+        return light_obj
+    add_area_light("Preview Key", (3.0, -4.0, 4.0), 500, 4.0, (1.0, 0.86, 0.72))
+    add_area_light("Preview Fill", (-3.0, -3.0, 2.2), 300, 3.5, (0.65, 0.78, 1.0))
+    add_area_light("Preview Rim", (0.5, 3.0, 3.0), 450, 3.0, (0.75, 0.85, 1.0))
     cam_data = bpy.data.cameras.new("PreviewCamera")
     cam = bpy.data.objects.new("PreviewCamera", cam_data)
     scene.collection.objects.link(cam)
