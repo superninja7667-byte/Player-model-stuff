@@ -163,9 +163,22 @@ player_dir = extract_zip(PLAYER_ZIP, WORK / "player")
 extract_nested_archives(player_dir)
 player_model = choose_model(player_dir, cosmetic=False)
 player_objects = import_asset(player_model)
-player_meshes = [o for o in player_objects if o.type == "MESH"]
+# Ignore hidden armature widget/control meshes when measuring the character.
+player_meshes = [
+    o for o in player_objects
+    if o.type == "MESH"
+    and bpy.context.view_layer.objects.get(o.name) is not None
+    and not o.hide_render
+    and not o.name.upper().startswith(("WGT_", "WGT"))
+]
+for obj in [o for o in player_objects if o.type == "MESH"]:
+    try:
+        b = bounds([obj])
+        log(f"PLAYER MESH {obj.name}: in_view_layer={bpy.context.view_layer.objects.get(obj.name) is not None}; hide_render={obj.hide_render}; z=({b[0].z:.4f},{b[1].z:.4f})")
+    except Exception as exc:
+        log(f"PLAYER MESH {obj.name}: bounds unavailable ({type(exc).__name__})")
 if not player_meshes:
-    raise RuntimeError("The selected player asset imported without any mesh objects.")
+    raise RuntimeError("The selected player asset imported without any visible mesh objects.")
 
 player_bounds = bounds(player_meshes)
 bounds_text("PLAYER", player_bounds)
@@ -190,6 +203,12 @@ if armature:
                 back_bone = bone.name
                 break
     log(f"Armature found: {armature.name}; head bone={head_bone}; torso bone={back_bone}")
+    if head_bone:
+        head_data = armature.data.bones.get(head_bone)
+        if head_data:
+            head_a = armature.matrix_world @ head_data.head_local
+            head_b = armature.matrix_world @ head_data.tail_local
+            log(f"HEAD BONE REST: head=({head_a.x:.4f},{head_a.y:.4f},{head_a.z:.4f}) tail=({head_b.x:.4f},{head_b.y:.4f},{head_b.z:.4f})")
 else:
     log("No armature found; cosmetics will be attached to the player root.")
 
