@@ -591,6 +591,18 @@ belly_texture = belly_nodes.new('ShaderNodeTexImage')
 belly_texture.location = (-180, 80)
 belly_texture.image = bpy.data.images.new('Gilla_Belly_Texture', width=512, height=512, alpha=True)
 
+def smooth_noise(grid, out_height=512, out_width=512):
+    y = np.linspace(0.0, grid.shape[0] - 1.0, out_height)
+    x = np.linspace(0.0, grid.shape[1] - 1.0, out_width)
+    y0 = np.floor(y).astype(np.int32)
+    x0 = np.floor(x).astype(np.int32)
+    y1 = np.minimum(y0 + 1, grid.shape[0] - 1)
+    x1 = np.minimum(x0 + 1, grid.shape[1] - 1)
+    fy = (y - y0)[:, None]
+    fx = (x - x0)[None, :]
+    top = grid[y0[:, None], x0[None, :]] * (1.0 - fx) + grid[y0[:, None], x1[None, :]] * fx
+    bottom = grid[y1[:, None], x0[None, :]] * (1.0 - fx) + grid[y1[:, None], x1[None, :]] * fx
+    return top * (1.0 - fy) + bottom * fy
 # Reuse the actual fine fur detail from the original albedo's belly island,
 # then tint it warm brown. This preserves the game's real fur grain.
 belly_source_crop = source_pixels[700:985, 570:795, :3]
