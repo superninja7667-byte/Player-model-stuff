@@ -16,6 +16,15 @@ jobs:
       - name: Check out project assets
         uses: actions/checkout@v4
 
+      - name: Check out user's latest OBJ from main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: _obj_source
+
+      - name: Copy latest OBJ into build workspace
+        run: cp _obj_source/gilla-monkey-with-cosmetics.obj ./gilla-monkey-with-cosmetics.obj
+
       - name: Install Blender
         run: |
           sudo apt-get update
