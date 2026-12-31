@@ -262,9 +262,9 @@ belly_noise.inputs["Roughness"].default_value = 0.72
 belly_ramp = belly_nodes.new("ShaderNodeValToRGB")
 belly_ramp.location = (-250, 120)
 belly_ramp.color_ramp.elements[0].position = 0.18
-belly_ramp.color_ramp.elements[0].color = (0.065, 0.036, 0.020, 1.0)
+belly_ramp.color_ramp.elements[0].color = (0.045, 0.026, 0.016, 1.0)
 belly_ramp.color_ramp.elements[1].position = 0.82
-belly_ramp.color_ramp.elements[1].color = (0.18, 0.105, 0.060, 1.0)
+belly_ramp.color_ramp.elements[1].color = (0.14, 0.080, 0.048, 1.0)
 belly_bump = belly_nodes.new("ShaderNodeBump")
 belly_bump.location = (60, -170)
 belly_bump.inputs["Strength"].default_value = 0.10
@@ -319,9 +319,9 @@ body_obj = next((obj for obj in player_meshes if obj.name == "Gilla"), player_me
 segments = 64
 ring_radii = (0.20, 0.42, 0.64, 0.82, 1.0)
 patch_center_x = 0.0
-patch_center_z = 0.515
+patch_center_z = 0.535
 patch_radius_x = 0.13
-patch_radius_z = 0.16
+patch_radius_z = 0.18
 inverse_world = body_obj.matrix_world.inverted()
 direction_local = (inverse_world.to_3x3() @ Vector((0.0, 1.0, 0.0))).normalized()
 def belly_surface_point(x, z):
@@ -508,7 +508,7 @@ try:
     scene.world = world
     world.use_nodes = True
     world.node_tree.nodes["Background"].inputs["Color"].default_value = (0.035, 0.045, 0.065, 1.0)
-    world.node_tree.nodes["Background"].inputs["Strength"].default_value = 0.45
+    world.node_tree.nodes["Background"].inputs["Strength"].default_value = 0.30
     def add_area_light(name, location, energy, size, color):
         light_data = bpy.data.lights.new(name, type="AREA")
         light_data.energy = energy
@@ -520,9 +520,9 @@ try:
         light_obj.location = location
         light_obj.rotation_euler = (Vector(((pmin.x+pmax.x)*0.5, (pmin.y+pmax.y)*0.5, (pmin.z+pmax.z)*0.5)) - light_obj.location).to_track_quat("-Z", "Y").to_euler()
         return light_obj
-    add_area_light("Preview Key", (3.0, -4.0, 4.0), 500, 4.0, (1.0, 0.86, 0.72))
-    add_area_light("Preview Fill", (-3.0, -3.0, 2.2), 300, 3.5, (0.65, 0.78, 1.0))
-    add_area_light("Preview Rim", (0.5, 3.0, 3.0), 450, 3.0, (0.75, 0.85, 1.0))
+    add_area_light("Preview Key", (3.0, -4.0, 4.0), 330, 4.0, (1.0, 0.86, 0.72))
+    add_area_light("Preview Fill", (-3.0, -3.0, 2.2), 150, 3.5, (0.65, 0.78, 1.0))
+    add_area_light("Preview Rim", (0.5, 3.0, 3.0), 200, 3.0, (0.75, 0.85, 1.0))
     cam_data = bpy.data.cameras.new("PreviewCamera")
     cam = bpy.data.objects.new("PreviewCamera", cam_data)
     scene.collection.objects.link(cam)
