@@ -607,6 +607,14 @@ def smooth_noise(grid, out_height=512, out_width=512):
 # then tint it warm brown. This preserves the game's real fur grain.
 belly_source_crop = source_pixels[700:985, 570:795, :3]
 belly_source_gray = np.mean(belly_source_crop, axis=2)
+belly_source_chroma = np.max(belly_source_crop, axis=2) - np.min(belly_source_crop, axis=2)
+# Discard dark/blue atlas pixels outside the neutral belly-fur island so they
+# cannot become the dark triangular artifact in the brown patch texture.
+belly_valid = (belly_source_gray > 0.20) & (belly_source_chroma < 0.22)
+if float(np.mean(belly_valid)) < 0.70:
+    raise RuntimeError(f'Belly fur source crop mask is too small: {float(np.mean(belly_valid)):.1%}')
+belly_fill = float(np.median(belly_source_gray[belly_valid]))
+belly_source_gray = np.where(belly_valid, belly_source_gray, belly_fill)
 belly_gray_resized = smooth_noise(belly_source_gray, 512, 512)
 belly_gray_median = float(np.median(belly_gray_resized))
 belly_gray_std = max(float(np.std(belly_gray_resized)), 1e-6)
