@@ -240,38 +240,40 @@ if body_material:
         else:
             log("WARNING: GILLA Fur shader group was not found; body shader left intact")
 
-# The screenshots show a warm brown oval chest patch. Assign a dedicated material
-# to front-facing torso polygons inside an oval, leaving the muzzle and limbs alone.
+# Create a softly textured brown material for a smooth surface-following belly patch.
 belly_mat = bpy.data.materials.get("Gilla_Belly_Brown")
 if not belly_mat:
     belly_mat = bpy.data.materials.new("Gilla_Belly_Brown")
-belly_mat.diffuse_color = (0.20, 0.12, 0.075, 1.0)
+belly_mat.diffuse_color = (0.12, 0.075, 0.045, 1.0)
 belly_mat.use_nodes = True
-belly_bsdf = next((n for n in belly_mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
-if belly_bsdf:
-    belly_bsdf.inputs["Base Color"].default_value = (0.18, 0.095, 0.045, 1.0)
-    belly_bsdf.inputs["Roughness"].default_value = 0.94
-belly_faces = 0
-for body_obj in player_meshes:
-    if body_obj.name != "Gilla":
-        continue
-    existing_slots = [slot.material for slot in body_obj.material_slots]
-    try:
-        belly_index = existing_slots.index(belly_mat)
-    except ValueError:
-        body_obj.data.materials.append(belly_mat)
-        belly_index = len(body_obj.data.materials) - 1
-    for polygon in body_obj.data.polygons:
-        center_world = body_obj.matrix_world @ polygon.center
-        normal_world = (body_obj.matrix_world.to_3x3() @ polygon.normal).normalized()
-        ellipse = (center_world.x / 0.18) ** 2 + ((center_world.z - 0.445) / 0.13) ** 2
-        if normal_world.y < -0.25 and center_world.y < -0.055 and ellipse <= 1.0:
-            polygon.material_index = belly_index
-            belly_faces += 1
-    log(f"BODY MATERIAL SLOTS: {[slot.material.name if slot.material else None for slot in body_obj.material_slots]}")
-    log(f"BODY POLYGONS: {len(body_obj.data.polygons)}; brown belly faces assigned={belly_faces}")
-if belly_faces == 0:
-    log("WARNING: no belly faces matched the brown patch region; keep default belly material")
+belly_nodes = belly_mat.node_tree.nodes
+belly_nodes.clear()
+belly_output = belly_nodes.new("ShaderNodeOutputMaterial")
+belly_output.location = (560, 40)
+belly_shader = belly_nodes.new("ShaderNodeBsdfPrincipled")
+belly_shader.location = (300, 40)
+belly_shader.inputs["Roughness"].default_value = 0.96
+belly_shader.inputs["Base Color"].default_value = (0.13, 0.075, 0.042, 1.0)
+belly_noise = belly_nodes.new("ShaderNodeTexNoise")
+belly_noise.location = (-520, 90)
+belly_noise.inputs["Scale"].default_value = 34.0
+belly_noise.inputs["Detail"].default_value = 2.0
+belly_noise.inputs["Roughness"].default_value = 0.72
+belly_ramp = belly_nodes.new("ShaderNodeValToRGB")
+belly_ramp.location = (-250, 120)
+belly_ramp.color_ramp.elements[0].position = 0.18
+belly_ramp.color_ramp.elements[0].color = (0.065, 0.036, 0.020, 1.0)
+belly_ramp.color_ramp.elements[1].position = 0.82
+belly_ramp.color_ramp.elements[1].color = (0.18, 0.105, 0.060, 1.0)
+belly_bump = belly_nodes.new("ShaderNodeBump")
+belly_bump.location = (60, -170)
+belly_bump.inputs["Strength"].default_value = 0.10
+belly_bump.inputs["Distance"].default_value = 0.009
+belly_mat.node_tree.links.new(belly_noise.outputs["Fac"], belly_ramp.inputs["Fac"])
+belly_mat.node_tree.links.new(belly_ramp.outputs["Color"], belly_shader.inputs["Base Color"])
+belly_mat.node_tree.links.new(belly_noise.outputs["Fac"], belly_bump.inputs["Height"])
+belly_mat.node_tree.links.new(belly_bump.outputs["Normal"], belly_shader.inputs["Normal"])
+belly_mat.node_tree.links.new(belly_shader.outputs["BSDF"], belly_output.inputs["Surface"])
 
 player_bounds = bounds(player_meshes)
 bounds_text("PLAYER", player_bounds)
@@ -309,6 +311,80 @@ if armature:
             log(f"HEAD BONE POSE: head=({pose_a.x:.4f},{pose_a.y:.4f},{pose_a.z:.4f}) tail=({pose_b.x:.4f},{pose_b.y:.4f},{pose_b.z:.4f})")
 else:
     log("No armature found; cosmetics will be attached to the player root.")
+
+# Build a smooth oval decal that follows the monkey's actual front torso surface.
+# This avoids the jagged boundaries caused by recolouring coarse body polygons.
+belly_patch_obj = None
+body_obj = next((obj for obj in player_meshes if obj.name == "Gilla"), player_meshes[0])
+segments = 64
+ring_radii = (0.20, 0.42, 0.64, 0.82, 1.0)
+patch_center_x = 0.0
+patch_center_z = 0.515
+patch_radius_x = 0.13
+patch_radius_z = 0.16
+inverse_world = body_obj.matrix_world.inverted()
+direction_local = (inverse_world.to_3x3() @ Vector((0.0, 1.0, 0.0))).normalized()
+def belly_surface_point(x, z):
+    ray_origin_world = Vector((x, -1.0, z))
+    ray_origin_local = inverse_world @ ray_origin_world
+    hit, location, normal, face_index = body_obj.ray_cast(ray_origin_local, direction_local)
+    if hit:
+        world_point = body_obj.matrix_world @ location
+        normal_world = (body_obj.matrix_world.to_3x3().inverted().transposed() @ normal).normalized()
+        return world_point + normal_world * 0.002, True
+    return Vector((x, -0.19, z)), False
+
+patch_vertices = []
+patch_faces = []
+center_point, center_hit = belly_surface_point(patch_center_x, patch_center_z)
+patch_vertices.append(tuple(center_point))
+missed_surface_samples = 0
+ring_starts = []
+for radius in ring_radii:
+    ring_starts.append(len(patch_vertices))
+    for index in range(segments):
+        angle = (2.0 * math.pi * index) / segments
+        x = patch_center_x + math.cos(angle) * patch_radius_x * radius
+        z = patch_center_z + math.sin(angle) * patch_radius_z * radius
+        point, hit = belly_surface_point(x, z)
+        if not hit:
+            missed_surface_samples += 1
+        patch_vertices.append(tuple(point))
+
+first_ring = ring_starts[0]
+for index in range(segments):
+    patch_faces.append((0, first_ring + index, first_ring + (index + 1) % segments))
+for ring_index in range(1, len(ring_starts)):
+    inner_start = ring_starts[ring_index - 1]
+    outer_start = ring_starts[ring_index]
+    for index in range(segments):
+        next_index = (index + 1) % segments
+        patch_faces.append((
+            inner_start + index,
+            outer_start + index,
+            outer_start + next_index,
+            inner_start + next_index
+        ))
+
+patch_mesh = bpy.data.meshes.new("Gilla_Belly_Patch_Mesh")
+patch_mesh.from_pydata(patch_vertices, [], patch_faces)
+patch_mesh.materials.append(belly_mat)
+patch_mesh.update()
+belly_patch_obj = bpy.data.objects.new("Gilla_Belly_Patch", patch_mesh)
+bpy.context.scene.collection.objects.link(belly_patch_obj)
+for polygon in patch_mesh.polygons:
+    polygon.use_smooth = True
+log(f"BELLY DECAL: {segments} segments, radii=({patch_radius_x:.3f},{patch_radius_z:.3f}), missed ray samples={missed_surface_samples}")
+
+if armature and back_bone:
+    patch_world = belly_patch_obj.matrix_world.copy()
+    belly_patch_obj.parent = armature
+    belly_patch_obj.parent_type = "BONE"
+    belly_patch_obj.parent_bone = back_bone
+    bpy.context.view_layer.update()
+    belly_patch_obj.matrix_world = patch_world
+    bpy.context.view_layer.update()
+    log(f"BELLY DECAL parented to torso bone: {back_bone}")
 
 # Find a separate head mesh when possible; otherwise estimate a head region near the top.
 head_candidates = [o for o in player_meshes if any(k in o.name.lower() for k in ("head", "skull", "face", "snout"))]
