@@ -299,8 +299,23 @@ for vertex in user_body.data.vertices:
         weight_sum += sum(valid_weights)
 weight_coverage = weighted_vertices / max(len(user_body.data.vertices), 1)
 average_weight_sum = weight_sum / max(weighted_vertices, 1)
+group_vertex_counts = {}
+group_weight_totals = {}
+for vertex in user_body.data.vertices:
+    for membership in vertex.groups:
+        group_name = user_body.vertex_groups[membership.group].name
+        if membership.weight > 0.0001:
+            group_vertex_counts[group_name] = group_vertex_counts.get(group_name, 0) + 1
+            group_weight_totals[group_name] = group_weight_totals.get(group_name, 0.0) + membership.weight
+deform_groups = sorted(
+    ((name, count, group_weight_totals.get(name, 0.0)) for name, count in group_vertex_counts.items()
+     if name in bone_names and source_armature.data.bones[name].use_deform),
+    key=lambda row: row[1],
+    reverse=True
+)
 log(f'RIG WEIGHT VALIDATION: weighted_vertices={weighted_vertices}/{len(user_body.data.vertices)} ({weight_coverage:.1%}); matching_bone_groups={len(matching_bone_groups)}/{len(bone_names)}; average_weight_sum={average_weight_sum:.4f}; groups={matching_bone_groups}')
-if weight_coverage < 0.85 or len(matching_bone_groups) < 12:
+log(f'RIG DEFORM GROUP SUMMARY: {deform_groups[:18]}')
+if weight_coverage < 0.85 or len(matching_bone_groups) < 12 or not deform_groups:
     raise RuntimeError(f'Rig weight transfer validation failed: coverage={weight_coverage:.1%}, matching bone groups={len(matching_bone_groups)}')
 
 # Keep the updated OBJ geometry aligned to the original rig's body center.
@@ -323,6 +338,9 @@ armature_modifier = user_body.modifiers.new('Gilla Armature', 'ARMATURE')
 armature_modifier.object = source_armature
 armature_modifier.use_vertex_groups = True
 armature_modifier.use_bone_envelopes = False
+armature_modifier.show_viewport = True
+armature_modifier.show_render = True
+log(f'ARMATURE MODIFIER: object={armature_modifier.object.name}; vertex_groups={armature_modifier.use_vertex_groups}; envelopes={armature_modifier.use_bone_envelopes}; viewport={armature_modifier.show_viewport}; render={armature_modifier.show_render}')
 if source_armature_modifier:
     armature_modifier.use_deform_preserve_volume = source_armature_modifier.use_deform_preserve_volume
 
@@ -582,20 +600,21 @@ for title, archive_path, label in COSMETICS:
     final_cosmetic_bounds = bounds(cosmetic_meshes)
     bounds_text(label + " FINAL", final_cosmetic_bounds)
 
-# Validate that the restored armature actually deforms the imported OBJ body.
+# Validate actual deformation by translating the deform bone with the most transferred weights.
 bpy.context.view_layer.update()
 depsgraph = bpy.context.evaluated_depsgraph_get()
 evaluated_body = user_body.evaluated_get(depsgraph)
 evaluated_mesh = evaluated_body.to_mesh()
 before_pose = [evaluated_body.matrix_world @ vertex.co for vertex in evaluated_mesh.vertices]
 evaluated_body.to_mesh_clear()
-pose_test_bone = next((source_armature.pose.bones.get(name) for name in ("upperarm_L", "upperarm_R", "head", "spine") if source_armature.pose.bones.get(name)), None)
-if pose_test_bone is None:
-    raise RuntimeError("No suitable armature bone found for deformation test.")
-saved_basis = pose_test_bone.matrix_basis.copy()
-saved_mode = pose_test_bone.rotation_mode
-pose_test_bone.rotation_mode = "XYZ"
-pose_test_bone.rotation_euler.x += 0.25
+test_group_name = deform_groups[0][0]
+pose_test_bone = source_armature.pose.bones.get(test_group_name)
+if pose_test_bone is None or not source_armature.data.bones[test_group_name].use_deform:
+    raise RuntimeError('No weighted deform bone found for the rig pose test.')
+saved_pose_matrix = pose_test_bone.matrix.copy()
+test_pose_matrix = saved_pose_matrix.copy()
+test_pose_matrix.translation.x += 0.25
+pose_test_bone.matrix = test_pose_matrix
 bpy.context.view_layer.update()
 depsgraph = bpy.context.evaluated_depsgraph_get()
 evaluated_body = user_body.evaluated_get(depsgraph)
@@ -603,14 +622,12 @@ evaluated_mesh = evaluated_body.to_mesh()
 after_pose = [evaluated_body.matrix_world @ vertex.co for vertex in evaluated_mesh.vertices]
 evaluated_body.to_mesh_clear()
 deformation = max(((a - b).length for a, b in zip(before_pose, after_pose)), default=0.0)
-pose_test_bone.matrix_basis = saved_basis
-pose_test_bone.rotation_mode = saved_mode
+pose_test_bone.matrix = saved_pose_matrix
 bpy.context.view_layer.update()
-log(f"RIG POSE TEST: bone={pose_test_bone.name}; max_vertex_displacement={deformation:.6f}")
+log(f'RIG POSE TEST: bone={pose_test_bone.name}; transferred_group_vertices={deform_groups[0][1]}; max_vertex_displacement={deformation:.6f}')
 if deformation < 0.0001:
-    raise RuntimeError("Rig pose test failed: the updated OBJ body did not deform when a bone was rotated.")
-log(f"RIG RESTORED: bones={len(source_armature.data.bones)}; body armature modifiers={sum(1 for modifier in user_body.modifiers if modifier.type == 'ARMATURE')}; actions={len(bpy.data.actions)}")
-
+    raise RuntimeError('Rig pose test failed: the transferred deform bone did not move the OBJ mesh.')
+log(f'RIG RESTORED: bones={len(source_armature.data.bones)}; body armature modifiers={sum(1 for modifier in user_body.modifiers if modifier.type == \'ARMATURE\')}; actions={len(bpy.data.actions)}')
 # Select only player objects that belong to the active view layer.
 bpy.ops.object.select_all(action="DESELECT")
 visible_player_objects = [
