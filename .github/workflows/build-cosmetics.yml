@@ -19,11 +19,15 @@ jobs:
       - name: Install Blender
         run: |
           sudo apt-get update
-          sudo apt-get install -y blender
+          sudo apt-get install -y blender python3-numpy
+
+      - name: Verify Blender dependencies
+        run: |
+          blender --background --factory-startup --python-expr "import numpy; print('NUMPY_OK', numpy.__version__)"
 
       - name: Assemble player and cosmetics
         run: |
-          blender --background --factory-startup --python scripts/assemble_cosmetics.py
+          blender --background --factory-startup --python-exit-code 1 --python scripts/assemble_cosmetics.py
           test -s build-output/assembly-report.txt
           grep -q COSMETIC_BUILD_COMPLETE build-output/assembly-report.txt
 
