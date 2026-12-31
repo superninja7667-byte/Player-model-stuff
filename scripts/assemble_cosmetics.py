@@ -523,9 +523,10 @@ if body_material:
     )
     blue_pixels = source_pixels.copy()
     fur_blue = np.empty_like(source_pixels[:, :, :3])
-    fur_blue[:, :, 0] = luminance * 0.012
-    fur_blue[:, :, 1] = luminance * 0.30
-    fur_blue[:, :, 2] = luminance * 0.92
+    # Tuned from the in-game screenshot: brighter royal blue, not navy.
+    fur_blue[:, :, 0] = luminance * 0.03
+    fur_blue[:, :, 1] = luminance * 0.66
+    fur_blue[:, :, 2] = luminance * 1.55
     blend_mask = mask[:, :, None]
     blue_pixels[:, :, :3] = source_pixels[:, :, :3] * (1.0 - blend_mask) + fur_blue * blend_mask
     blue_pixels[:, :, 3] = source_pixels[:, :, 3]
@@ -549,7 +550,7 @@ if body_material:
     body_texture.interpolation = 'Linear'
     body_material.node_tree.links.new(body_texture.outputs['Color'], body_shader.inputs['Base Color'])
     body_material.node_tree.links.new(body_shader.outputs['BSDF'], body_output.inputs['Surface'])
-    body_material.diffuse_color = (0.012, 0.19, 0.78, 1.0)
+    body_material.diffuse_color = (0.025, 0.42, 0.92, 1.0)
     log(f'BODY BLUE TEXTURE BAKED: {width}x{height}; applied as image texture to OBJ UVs')
     # Ensure the new body uses the original body/eye material slots, replacing
     # only Gilla_Body with the blue atlas and retaining the original eye shader.
@@ -584,7 +585,7 @@ for py in range(256):
         wave = (math.sin(px * 0.19 + py * 0.07) + math.sin(py * 0.23 - px * 0.11) + math.sin((px + py) * 0.047)) / 6.0
         grain = (((px * 17 + py * 31) % 23) / 23.0 - 0.5) * 0.045
         shade = max(0.0, min(1.0, 0.52 + wave + grain))
-        belly_pixels.extend((0.095 + shade * 0.11, 0.052 + shade * 0.066, 0.030 + shade * 0.038, 1.0))
+        belly_pixels.extend((0.13 + shade * 0.154, 0.081 + shade * 0.102, 0.042 + shade * 0.053, 1.0))
 belly_texture.image.pixels.foreach_set(belly_pixels)
 belly_texture.image.filepath_raw = str(OUT / 'Gilla_Belly_Texture.png')
 belly_texture.image.file_format = 'PNG'
@@ -633,20 +634,34 @@ else:
 belly_patch_obj = user_belly_patch
 body_obj = user_body
 if belly_patch_obj:
-    belly_patch_obj.data.materials.clear()
-    belly_patch_obj.data.materials.append(belly_mat)
-    if not belly_patch_obj.data.uv_layers:
-        uv_layer = belly_patch_obj.data.uv_layers.new(name='BellyUV')
-        patch_min, patch_max, patch_size = bounds([belly_patch_obj])
-        for polygon in belly_patch_obj.data.polygons:
-            for loop_index in polygon.loop_indices:
-                vertex = belly_patch_obj.data.vertices[belly_patch_obj.data.loops[loop_index].vertex_index].co
-                uv_layer.data[loop_index].uv = (
-                    0.5 if patch_size.x == 0 else (vertex.x - patch_min.x) / patch_size.x,
-                    0.5 if patch_size.z == 0 else (vertex.z - patch_min.z) / patch_size.z
-                )
+    # The patch center in the OBJ is already aligned with the torso. Its footprint
+    # is too large for the reference, so shrink only the surface-plane axes.
+    patch_coords = [vertex.co.copy() for vertex in belly_patch_obj.data.vertices]
+    patch_center = sum(patch_coords, Vector((0.0, 0.0, 0.0))) / max(len(patch_coords), 1)
+    patch_scale = 0.64
+    for vertex in belly_patch_obj.data.vertices:
+        vertex.co.x = patch_center.x + (vertex.co.x - patch_center.x) * patch_scale
+        vertex.co.y = patch_center.y + (vertex.co.y - patch_center.y) * patch_scale
+    belly_patch_obj.data.update()
+    patch_local = [vertex.co for vertex in belly_patch_obj.data.vertices]
+    patch_min_local = Vector((min(v.x for v in patch_local), min(v.y for v in patch_local), min(v.z for v in patch_local)))
+    patch_max_local = Vector((max(v.x for v in patch_local), max(v.y for v in patch_local), max(v.z for v in patch_local)))
+    patch_size_local = patch_max_local - patch_min_local
+
+    # Rebuild a clean planar UV map across the whole patch to avoid stretched or
+    # broken islands from the OBJ export. The image texture now fills the oval.
+    uv_layer = belly_patch_obj.data.uv_layers.active or belly_patch_obj.data.uv_layers.new(name='BellyUV')
     for polygon in belly_patch_obj.data.polygons:
         polygon.use_smooth = True
+        for loop_index in polygon.loop_indices:
+            vertex = belly_patch_obj.data.vertices[belly_patch_obj.data.loops[loop_index].vertex_index].co
+            uv_layer.data[loop_index].uv = (
+                0.5 if patch_size_local.x == 0 else (vertex.x - patch_min_local.x) / patch_size_local.x,
+                0.5 if patch_size_local.y == 0 else (vertex.y - patch_min_local.y) / patch_size_local.y
+            )
+
+    belly_patch_obj.data.materials.clear()
+    belly_patch_obj.data.materials.append(belly_mat)
     patch_world = belly_patch_obj.matrix_world.copy()
     belly_patch_obj.parent = armature
     belly_patch_obj.parent_type = 'BONE'
@@ -654,8 +669,18 @@ if belly_patch_obj:
     bpy.context.view_layer.update()
     belly_patch_obj.matrix_world = patch_world
     bpy.context.view_layer.update()
+
+    # Conform the resized patch to the skinned torso to remove any pale gap/edge.
+    shrink = belly_patch_obj.modifiers.new('Fit Belly Patch to Torso', 'SHRINKWRAP')
+    shrink.target = body_obj
+    shrink.wrap_method = 'NEAREST_SURFACEPOINT'
+    shrink.offset = 0.0015
+    shrink.show_viewport = True
+    shrink.show_render = True
+    bpy.context.view_layer.update()
+
     player_objects.add(belly_patch_obj)
-    log(f'USER BELLY PATCH RETEXTURED: {len(belly_patch_obj.data.vertices)} verts; UV layers={len(belly_patch_obj.data.uv_layers)}; attached to torso')
+    log(f'USER BELLY PATCH RETEXTURED: {len(belly_patch_obj.data.vertices)} verts; UVs=planar; footprint={patch_scale:.2f}; attached to torso; shrinkwrap=on')
 else:
     log('WARNING: OBJ belly patch missing; no replacement patch created.')
 # Find a separate head mesh when possible; otherwise estimate a head region near the top.
