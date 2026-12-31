@@ -132,7 +132,10 @@ def attach_group(imported, label, source_bounds, scale, target, armature=None, b
     bpy.context.scene.collection.objects.link(empty)
     empty.empty_display_type = "CIRCLE"
     empty.empty_display_size = 0.12
-    empty.location = center
+    # Keep the group origin at world zero while preserving each imported node's
+    # world transform. Then subtract the source geometry center in the group
+    # translation so the visible mesh center, not its object origin, maps to target.
+    empty.location = Vector((0.0, 0.0, 0.0))
 
     imported_set = set(imported)
     roots = [o for o in imported if o.parent not in imported_set]
@@ -141,8 +144,8 @@ def attach_group(imported, label, source_bounds, scale, target, armature=None, b
         obj.parent = empty
         obj.matrix_world = world
 
-    empty.location = target
     empty.scale = (scale, scale, scale)
+    empty.location = target - center * scale
     bpy.context.view_layer.update()
     world = empty.matrix_world.copy()
     log(f"{label} target matrix: ({world.translation.x:.4f}, {world.translation.y:.4f}, {world.translation.z:.4f})")
