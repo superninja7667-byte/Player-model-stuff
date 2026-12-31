@@ -24,6 +24,8 @@ jobs:
       - name: Assemble player and cosmetics
         run: |
           blender --background --factory-startup --python scripts/assemble_cosmetics.py
+          test -s build-output/assembly-report.txt
+          grep -q COSMETIC_BUILD_COMPLETE build-output/assembly-report.txt
 
       - name: Package results
         run: |
