@@ -52,13 +52,13 @@ def choose_model(folder, cosmetic=False):
     for p in folder.rglob("*"):
         if not p.is_file() or p.suffix.lower() not in SUPPORTED:
             continue
-        low = str(p).lower()
-        if cosmetic and any(x in low for x in ("preview", "thumbnail")):
+        relative_name = p.relative_to(folder).as_posix().lower()
+        if cosmetic and any(x in relative_name for x in ("preview", "thumbnail")):
             continue
-        if not cosmetic and any(x in low for x in ("cosmetic", "hat", "shades", "backpack")):
+        if not cosmetic and any(x in relative_name for x in ("cosmetic", "hat", "shades", "backpack")):
             continue
         ext_score = {".glb": 100, ".fbx": 95, ".blend": 90, ".gltf": 85, ".dae": 70, ".obj": 60}[p.suffix.lower()]
-        name_score = sum(35 for word in ("player", "model", "monkey", "gorilla", "avatar", "character") if word in low)
+        name_score = sum(35 for word in ("player", "model", "monkey", "gorilla", "avatar", "character") if word in relative_name)
         size_score = min(p.stat().st_size / 100000.0, 30)
         candidates.append((ext_score + name_score + size_score, p.stat().st_size, p))
     if not candidates:
