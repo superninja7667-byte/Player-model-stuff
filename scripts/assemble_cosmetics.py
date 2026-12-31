@@ -285,6 +285,30 @@ else:
     bpy.context.view_layer.objects.active = user_body
     user_body.select_set(True)
     bpy.ops.object.modifier_apply(modifier=transfer.name)
+
+# Normalize the transferred deform-bone influences per vertex, leaving no
+# unexplained over-weighting from the nearest-surface interpolation.
+bone_names = {bone.name for bone in source_armature.data.bones if bone.use_deform}
+group_by_index = {group.index: group for group in user_body.vertex_groups}
+normalized_buckets = {name: {} for name in bone_names if name in {g.name for g in user_body.vertex_groups}}
+for vertex in user_body.data.vertices:
+    memberships = [
+        membership for membership in vertex.groups
+        if membership.group in group_by_index and group_by_index[membership.group].name in normalized_buckets
+    ]
+    total = sum(membership.weight for membership in memberships)
+    if total > 1e-8:
+        for membership in memberships:
+            group_name = group_by_index[membership.group].name
+            key = round(membership.weight / total, 4)
+            normalized_buckets[group_name].setdefault(key, []).append(vertex.index)
+for group_name, buckets in normalized_buckets.items():
+    target_group = user_body.vertex_groups.get(group_name)
+    if target_group:
+        for weight_value, indices in buckets.items():
+            target_group.add(indices, float(weight_value), 'REPLACE')
+log(f'NORMALIZED RIG WEIGHTS: deform groups={len(normalized_buckets)}')
+
 log(f'RESTORED VERTEX GROUPS: {len(user_body.vertex_groups)}; exact topology={same_topology}')
 # Validate that the transferred groups are populated and correspond to actual bones.
 bone_names = {bone.name for bone in source_armature.data.bones}
@@ -328,6 +352,10 @@ if (src_center - dst_center).length > 0.02:
     world_matrix.translation += src_center - dst_center
     user_body.matrix_world = world_matrix
     log(f'BODY CENTER ALIGNMENT: delta={tuple(src_center - dst_center)}')
+
+# Force the original armature to evaluate its pose rather than remaining in rest display.
+source_armature.data.pose_position = 'POSE'
+log(f'ARMATURE POSE POSITION: {source_armature.data.pose_position}; deform bones={sum(1 for bone in source_armature.data.bones if bone.use_deform)}')
 
 # Parent the new mesh to the original armature and re-create its deformation modifier.
 user_body_world = user_body.matrix_world.copy()
