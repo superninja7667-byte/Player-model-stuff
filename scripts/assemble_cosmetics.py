@@ -1,0 +1,279 @@
+import bpy
+import os
+import zipfile
+import math
+from pathlib import Path
+from mathutils import Vector
+
+ROOT = Path(os.environ.get("GITHUB_WORKSPACE", ".")).resolve()
+WORK = ROOT / "_cosmetic_work"
+OUT = ROOT / "build-output"
+WORK.mkdir(exist_ok=True)
+OUT.mkdir(exist_ok=True)
+
+PLAYER_ZIP = ROOT / "gilla-vr-player-model-official.zip"
+COSMETICS = [
+    ("TOP HAT", ROOT / "gilla-top-hat-cosmetic.zip", "Hat"),
+    ("SHADES", ROOT / "gilla-shades-cosmetic.zip", "Glasses"),
+    ("BACKPACK", ROOT / "gilla-backpack-cosmetic.zip", "Backpack"),
+]
+
+report = []
+def log(message):
+    print(message)
+    report.append(str(message))
+
+def extract_zip(zip_path, destination):
+    if not zip_path.exists():
+        raise FileNotFoundError(f"Missing archive: {zip_path}")
+    destination.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(zip_path, "r") as archive:
+        archive.extractall(destination)
+        names = [n for n in archive.namelist() if not n.endswith("/")]
+    log(f"Archive {zip_path.name}: {len(names)} files")
+    for name in names[:60]:
+        log(f"  {name}")
+    return destination
+
+SUPPORTED = {".glb", ".gltf", ".fbx", ".blend", ".obj", ".dae"}
+def choose_model(folder, cosmetic=False):
+    candidates = []
+    for p in folder.rglob("*"):
+        if not p.is_file() or p.suffix.lower() not in SUPPORTED:
+            continue
+        low = str(p).lower()
+        if cosmetic and any(x in low for x in ("preview", "thumbnail")):
+            continue
+        if not cosmetic and any(x in low for x in ("cosmetic", "hat", "shades", "backpack")):
+            continue
+        ext_score = {".glb": 100, ".fbx": 95, ".blend": 90, ".gltf": 85, ".dae": 70, ".obj": 60}[p.suffix.lower()]
+        name_score = sum(35 for word in ("player", "model", "monkey", "gorilla", "avatar", "character") if word in low)
+        size_score = min(p.stat().st_size / 100000.0, 30)
+        candidates.append((ext_score + name_score + size_score, p.stat().st_size, p))
+    if not candidates:
+        raise RuntimeError(f"No supported 3D model found in {folder}")
+    candidates.sort(reverse=True)
+    chosen = candidates[0][2]
+    log(f"Selected {'cosmetic' if cosmetic else 'player'} model: {chosen.relative_to(ROOT)} ({chosen.stat().st_size} bytes)")
+    return chosen
+
+def import_asset(path):
+    before = set(bpy.context.scene.objects)
+    ext = path.suffix.lower()
+    if ext in (".glb", ".gltf"):
+        bpy.ops.import_scene.gltf(filepath=str(path))
+    elif ext == ".fbx":
+        bpy.ops.import_scene.fbx(filepath=str(path), automatic_bone_orientation=False)
+    elif ext == ".obj":
+        if hasattr(bpy.ops.wm, "obj_import"):
+            bpy.ops.wm.obj_import(filepath=str(path))
+        else:
+            bpy.ops.import_scene.obj(filepath=str(path))
+    elif ext == ".dae":
+        bpy.ops.wm.collada_import(filepath=str(path))
+    elif ext == ".blend":
+        with bpy.data.libraries.load(str(path), link=False) as (data_from, data_to):
+            data_to.objects = list(data_from.objects)
+        for obj in data_to.objects:
+            if obj is not None:
+                bpy.context.scene.collection.objects.link(obj)
+    else:
+        raise RuntimeError(f"Unsupported model format: {path}")
+    return set(bpy.context.scene.objects) - before
+
+def bounds(objects):
+    points = []
+    for obj in objects:
+        if obj.type != "MESH":
+            continue
+        try:
+            points.extend(obj.matrix_world @ Vector(corner) for corner in obj.bound_box)
+        except Exception:
+            pass
+    if not points:
+        raise RuntimeError("Could not calculate mesh bounds.")
+    mins = Vector((min(p.x for p in points), min(p.y for p in points), min(p.z for p in points)))
+    maxs = Vector((max(p.x for p in points), max(p.y for p in points), max(p.z for p in points)))
+    return mins, maxs, maxs - mins
+
+def bounds_text(label, b):
+    lo, hi, size = b
+    log(f"{label} bounds: min=({lo.x:.4f}, {lo.y:.4f}, {lo.z:.4f}) max=({hi.x:.4f}, {hi.y:.4f}, {hi.z:.4f}) size=({size.x:.4f}, {size.y:.4f}, {size.z:.4f})")
+
+def attach_group(imported, label, source_bounds, scale, target, armature=None, bone_name=None):
+    meshes = [o for o in imported if o.type == "MESH"]
+    if not meshes:
+        raise RuntimeError(f"{label} contains no mesh objects")
+    lo, hi, size = source_bounds
+    center = (lo + hi) * 0.5
+    empty = bpy.data.objects.new(f"COSMETIC_{label.upper()}", None)
+    bpy.context.scene.collection.objects.link(empty)
+    empty.empty_display_type = "CIRCLE"
+    empty.empty_display_size = 0.12
+    empty.location = center
+
+    imported_set = set(imported)
+    roots = [o for o in imported if o.parent not in imported_set]
+    for obj in roots:
+        world = obj.matrix_world.copy()
+        obj.parent = empty
+        obj.matrix_world = world
+
+    empty.location = target
+    empty.scale = (scale, scale, scale)
+
+    if armature and bone_name:
+        world = empty.matrix_world.copy()
+        pose_bone = armature.pose.bones.get(bone_name)
+        if pose_bone:
+            bone_world = armature.matrix_world @ pose_bone.matrix
+            empty.parent = armature
+            empty.parent_type = "BONE"
+            empty.parent_bone = bone_name
+            empty.matrix_parent_inverse = bone_world.inverted()
+            empty.matrix_world = world
+            log(f"{label} parented to bone: {bone_name}")
+    log(f"{label}: scale={scale:.5f}, target=({target.x:.4f}, {target.y:.4f}, {target.z:.4f})")
+    return empty
+
+# Start with a clean scene.
+bpy.ops.object.select_all(action="SELECT")
+bpy.ops.object.delete(use_global=False)
+for datablocks in (bpy.data.meshes, bpy.data.curves, bpy.data.materials, bpy.data.cameras, bpy.data.lights):
+    pass
+
+player_dir = extract_zip(PLAYER_ZIP, WORK / "player")
+player_model = choose_model(player_dir, cosmetic=False)
+player_objects = import_asset(player_model)
+player_meshes = [o for o in player_objects if o.type == "MESH"]
+if not player_meshes:
+    raise RuntimeError("The selected player asset imported without any mesh objects.")
+
+player_bounds = bounds(player_meshes)
+bounds_text("PLAYER", player_bounds)
+pmin, pmax, pdim = player_bounds
+if pdim.z <= 0:
+    raise RuntimeError("Player model has zero height.")
+
+armatures = [o for o in player_objects if o.type == "ARMATURE"]
+armature = armatures[0] if armatures else None
+head_bone = None
+back_bone = None
+if armature:
+    for bone in armature.data.bones:
+        name = bone.name.lower()
+        if head_bone is None and "head" in name:
+            head_bone = bone.name
+        if back_bone is None and any(k in name for k in ("chest", "spine2", "spine_2", "upperbody", "upper_body")):
+            back_bone = bone.name
+    if back_bone is None:
+        for bone in armature.data.bones:
+            if "spine" in bone.name.lower():
+                back_bone = bone.name
+                break
+    log(f"Armature found: {armature.name}; head bone={head_bone}; torso bone={back_bone}")
+else:
+    log("No armature found; cosmetics will be attached to the player root.")
+
+# Find a separate head mesh when possible; otherwise estimate a head region near the top.
+head_candidates = [o for o in player_meshes if any(k in o.name.lower() for k in ("head", "skull", "face", "snout"))]
+if head_candidates:
+    hmin, hmax, hdim = bounds(head_candidates)
+    log("Head region detected by mesh names.")
+else:
+    hdim = Vector((pdim.x * 0.34, pdim.y * 0.34, pdim.z * 0.20))
+    hmin = Vector(( (pmin.x+pmax.x)*0.5-hdim.x*0.5, (pmin.y+pmax.y)*0.5-hdim.y*0.5, pmax.z-hdim.z ))
+    hmax = hmin + hdim
+    log("No named head mesh; using the upper 20% of the player bounds as the head region.")
+
+head_center = (hmin + hmax) * 0.5
+head_width = max(hdim.x, hdim.y * 0.9)
+if head_width <= 0:
+    raise RuntimeError("Unable to estimate head width.")
+log(f"Head estimate: center=({head_center.x:.4f}, {head_center.y:.4f}, {head_center.z:.4f}), width={head_width:.4f}, height={hdim.z:.4f}")
+
+# The imported Unity-style character is treated as upright (Z-up) and facing -Y.
+# Cosmetic assets are kept in their authored rotation; this gives stable, repeatable placements.
+front_sign = -1.0
+for title, archive_path, label in COSMETICS:
+    asset_dir = extract_zip(archive_path, WORK / label.lower())
+    cosmetic_model = choose_model(asset_dir, cosmetic=True)
+    imported = import_asset(cosmetic_model)
+    cosmetic_meshes = [o for o in imported if o.type == "MESH"]
+    source = bounds(cosmetic_meshes)
+    bounds_text(label + " SOURCE", source)
+    smin, smax, sd = source
+
+    if label == "Hat":
+        target_width = head_width * 1.38
+        horizontal_size = max(sd.x, sd.y)
+        scale = target_width / max(horizontal_size, 1e-6)
+        target = Vector((head_center.x, head_center.y, hmax.z + sd.z * scale * 0.5))
+        bone = head_bone
+    elif label == "Glasses":
+        target_width = head_width * 1.08
+        horizontal_size = max(sd.x, sd.y)
+        scale = target_width / max(horizontal_size, 1e-6)
+        # Place the lenses just in front of the face, at the upper-middle of the head.
+        front_y = hmin.y if front_sign < 0 else hmax.y
+        target = Vector((head_center.x, front_y + front_sign * head_width * 0.035, head_center.z + hdim.z * 0.08))
+        bone = head_bone
+    else:
+        target_width = head_width * 0.95
+        horizontal_size = max(sd.x, sd.y)
+        scale = target_width / max(horizontal_size, 1e-6)
+        # Backpack sits behind the torso, opposite the face direction.
+        back_y = pmax.y if front_sign < 0 else pmin.y
+        target = Vector((head_center.x, back_y - front_sign * head_width * 0.12, pmin.z + pdim.z * 0.53))
+        bone = back_bone
+
+    attach_group(imported, label, source, scale, target, armature, bone)
+
+# Make the character the active selection for the exported model.
+bpy.ops.object.select_all(action="DESELECT")
+for obj in player_objects:
+    obj.select_set(True)
+bpy.context.view_layer.objects.active = next((o for o in player_objects if o.type == "ARMATURE"), player_meshes[0])
+
+# Save native Blender project.
+blend_path = OUT / "gilla-monkey-with-cosmetics.blend"
+bpy.ops.wm.save_as_mainfile(filepath=str(blend_path))
+log(f"Saved Blender project: {blend_path.name}")
+
+# Export a portable GLB containing the player and attached cosmetics.
+glb_path = OUT / "gilla-monkey-with-cosmetics.glb"
+bpy.ops.export_scene.gltf(filepath=str(glb_path), export_format="GLB", use_selection=False)
+log(f"Exported GLB: {glb_path.name}")
+
+# Render a simple front-facing preview for a visual check.
+try:
+    scene = bpy.context.scene
+    scene.render.engine = "BLENDER_WORKBENCH"
+    scene.render.resolution_x = 1000
+    scene.render.resolution_y = 1000
+    scene.render.resolution_percentage = 100
+    scene.display.shading.light = "STUDIO"
+    scene.display.shading.color_type = "MATERIAL"
+    scene.display.shading.show_shadows = True
+    scene.display.shading.show_cavity = True
+    scene.display.shading.cavity_type = "BOTH"
+    scene.display.shading.background_type = "WORLD"
+    cam_data = bpy.data.cameras.new("PreviewCamera")
+    cam = bpy.data.objects.new("PreviewCamera", cam_data)
+    scene.collection.objects.link(cam)
+    scene.camera = cam
+    target = Vector(((pmin.x+pmax.x)*0.5, (pmin.y+pmax.y)*0.5, (pmin.z+pmax.z)*0.5))
+    distance = max(pdim.x, pdim.y, pdim.z) * 2.8
+    cam.location = target + Vector((0, -distance, distance * 0.12))
+    cam.rotation_euler = (target - cam.location).to_track_quat("-Z", "Y").to_euler()
+    cam.data.type = "ORTHO"
+    cam.data.ortho_scale = max(pdim.x, pdim.z) * 1.35
+    scene.render.image_settings.file_format = "PNG"
+    scene.render.filepath = str(OUT / "front-preview.png")
+    bpy.ops.render.render(write_still=True)
+    log("Rendered front-preview.png")
+except Exception as exc:
+    log(f"Preview render skipped: {type(exc).__name__}: {exc}")
+
+(OUT / "assembly-report.txt").write_text("\n".join(report) + "\n", encoding="utf-8")
+print("COSMETIC_BUILD_COMPLETE")
