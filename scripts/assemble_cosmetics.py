@@ -600,7 +600,9 @@ for title, archive_path, label in COSMETICS:
     final_cosmetic_bounds = bounds(cosmetic_meshes)
     bounds_text(label + " FINAL", final_cosmetic_bounds)
 
-# Validate actual deformation by translating the deform bone with the most transferred weights.
+# Validate actual deformation using both bone rotations and translations.
+scene = bpy.context.scene
+original_frame = scene.frame_current
 bpy.context.view_layer.update()
 depsgraph = bpy.context.evaluated_depsgraph_get()
 evaluated_body = user_body.evaluated_get(depsgraph)
@@ -611,24 +613,52 @@ test_group_name = deform_groups[0][0]
 pose_test_bone = source_armature.pose.bones.get(test_group_name)
 if pose_test_bone is None or not source_armature.data.bones[test_group_name].use_deform:
     raise RuntimeError('No weighted deform bone found for the rig pose test.')
-saved_pose_matrix = pose_test_bone.matrix.copy()
-test_pose_matrix = saved_pose_matrix.copy()
-test_pose_matrix.translation.x += 0.25
-pose_test_bone.matrix = test_pose_matrix
+saved_basis = pose_test_bone.matrix_basis.copy()
+saved_mode = pose_test_bone.rotation_mode
+saved_constraints = [(constraint, constraint.mute) for constraint in pose_test_bone.constraints]
+for constraint, old_mute in saved_constraints:
+    constraint.mute = True
+deformation_tests = []
+for axis in range(3):
+    pose_test_bone.matrix_basis = saved_basis.copy()
+    pose_test_bone.rotation_mode = 'XYZ'
+    test_rotation = pose_test_bone.rotation_euler.copy()
+    test_rotation[axis] += 0.65
+    pose_test_bone.rotation_euler = test_rotation
+    bpy.context.view_layer.update()
+    scene.frame_set(original_frame)
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    evaluated_body = user_body.evaluated_get(depsgraph)
+    evaluated_mesh = evaluated_body.to_mesh()
+    after_pose = [evaluated_body.matrix_world @ vertex.co for vertex in evaluated_mesh.vertices]
+    evaluated_body.to_mesh_clear()
+    moved = max(((a - b).length for a, b in zip(before_pose, after_pose)), default=0.0)
+    deformation_tests.append(('rotation_' + str(axis), moved))
+for axis in range(3):
+    test_basis = saved_basis.copy()
+    test_basis.translation[axis] += 0.25
+    pose_test_bone.matrix_basis = test_basis
+    bpy.context.view_layer.update()
+    scene.frame_set(original_frame)
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    evaluated_body = user_body.evaluated_get(depsgraph)
+    evaluated_mesh = evaluated_body.to_mesh()
+    after_pose = [evaluated_body.matrix_world @ vertex.co for vertex in evaluated_mesh.vertices]
+    evaluated_body.to_mesh_clear()
+    moved = max(((a - b).length for a, b in zip(before_pose, after_pose)), default=0.0)
+    deformation_tests.append(('translation_' + str(axis), moved))
+pose_test_bone.matrix_basis = saved_basis
+for constraint, old_mute in saved_constraints:
+    constraint.mute = old_mute
+pose_test_bone.rotation_mode = saved_mode
 bpy.context.view_layer.update()
-depsgraph = bpy.context.evaluated_depsgraph_get()
-evaluated_body = user_body.evaluated_get(depsgraph)
-evaluated_mesh = evaluated_body.to_mesh()
-after_pose = [evaluated_body.matrix_world @ vertex.co for vertex in evaluated_mesh.vertices]
-evaluated_body.to_mesh_clear()
-deformation = max(((a - b).length for a, b in zip(before_pose, after_pose)), default=0.0)
-pose_test_bone.matrix = saved_pose_matrix
-bpy.context.view_layer.update()
-log(f'RIG POSE TEST: bone={pose_test_bone.name}; transferred_group_vertices={deform_groups[0][1]}; max_vertex_displacement={deformation:.6f}')
+scene.frame_set(original_frame)
+deformation = max((value for mode, value in deformation_tests), default=0.0)
+log(f'RIG POSE TEST: bone={pose_test_bone.name}; group_vertices={deform_groups[0][1]}; tests={deformation_tests}; max_vertex_displacement={deformation:.6f}; armature_world={tuple(source_armature.matrix_world.translation)}')
 if deformation < 0.0001:
-    raise RuntimeError('Rig pose test failed: the transferred deform bone did not move the OBJ mesh.')
+    raise RuntimeError('Rig pose test failed: no rotation or translation on the transferred deform bone moved the OBJ mesh.')
 body_armature_modifiers = sum(1 for modifier in user_body.modifiers if modifier.type == 'ARMATURE')
-log(f"RIG RESTORED: bones={len(source_armature.data.bones)}; body armature modifiers={body_armature_modifiers}; actions={len(bpy.data.actions)}")
+log(f'RIG RESTORED: bones={len(source_armature.data.bones)}; body armature modifiers={body_armature_modifiers}; actions={len(bpy.data.actions)}')
 # Select only player objects that belong to the active view layer.
 bpy.ops.object.select_all(action="DESELECT")
 visible_player_objects = [
