@@ -137,16 +137,16 @@ def attach_group(imported, label, source_bounds, scale, target, armature=None, b
     empty.scale = (scale, scale, scale)
 
     if armature and bone_name:
+        # Preserve the placed world transform. Blender computes the correct local
+        # transform for the bone parent when matrix_world is restored; setting an
+        # extra inverse here would apply the bone offset twice.
         world = empty.matrix_world.copy()
-        pose_bone = armature.pose.bones.get(bone_name)
-        if pose_bone:
-            bone_world = armature.matrix_world @ pose_bone.matrix
-            empty.parent = armature
-            empty.parent_type = "BONE"
-            empty.parent_bone = bone_name
-            empty.matrix_parent_inverse = bone_world.inverted()
-            empty.matrix_world = world
-            log(f"{label} parented to bone: {bone_name}")
+        empty.parent = armature
+        empty.parent_type = "BONE"
+        empty.parent_bone = bone_name
+        empty.matrix_world = world
+        placed = empty.matrix_world.translation
+        log(f"{label} parented to bone: {bone_name}; world=({placed.x:.4f}, {placed.y:.4f}, {placed.z:.4f})")
     log(f"{label}: scale={scale:.5f}, target=({target.x:.4f}, {target.y:.4f}, {target.z:.4f})")
     return empty
 
@@ -279,7 +279,7 @@ try:
     scene.render.resolution_y = 1000
     scene.render.resolution_percentage = 100
     scene.display.shading.light = "STUDIO"
-    scene.display.shading.color_type = "MATERIAL"
+    scene.display.shading.color_type = "TEXTURE"
     scene.display.shading.show_shadows = True
     scene.display.shading.show_cavity = True
     scene.display.shading.cavity_type = "BOTH"
@@ -298,6 +298,12 @@ try:
     scene.render.filepath = str(OUT / "front-preview.png")
     bpy.ops.render.render(write_still=True)
     log("Rendered front-preview.png")
+    # Rear view confirms backpack placement.
+    cam.location = target + Vector((0, distance, distance * 0.12))
+    cam.rotation_euler = (target - cam.location).to_track_quat("-Z", "Y").to_euler()
+    scene.render.filepath = str(OUT / "back-preview.png")
+    bpy.ops.render.render(write_still=True)
+    log("Rendered back-preview.png")
 except Exception as exc:
     log(f"Preview render skipped: {type(exc).__name__}: {exc}")
 
