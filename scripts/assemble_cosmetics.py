@@ -385,6 +385,40 @@ if same_topology and source_body.data.shape_keys and len(source_body.data.shape_
             target_key.data[index].co = user_body.data.vertices[index].co + (source_point.co - basis.data[index].co)
     log(f'RESTORED SHAPE KEYS: {len(source_keys) - 1}')
 
+# Control test the original official rigged mesh before replacing it.
+source_armature.data.pose_position = 'POSE'
+source_armature_modifier = next((m for m in source_body.modifiers if m.type == 'ARMATURE'), None)
+log(f"ORIGINAL RIG CONTROL: armatures={[o.name for o in player_objects if o.type == 'ARMATURE']}; source_body_parent={source_body.parent.name if source_body.parent else None}; source_armature_modifier={source_armature_modifier.object.name if source_armature_modifier and source_armature_modifier.object else None}; modifier_viewport={source_armature_modifier.show_viewport if source_armature_modifier else None}; modifier_groups={source_armature_modifier.use_vertex_groups if source_armature_modifier else None}")
+if source_armature_modifier:
+    control_bone = source_armature.pose.bones.get('upperarm_L')
+    if control_bone:
+        control_basis = control_bone.matrix_basis.copy()
+        control_mode = control_bone.rotation_mode
+        control_constraints = [(c, c.mute) for c in control_bone.constraints]
+        for constraint, _ in control_constraints:
+            constraint.mute = True
+        bpy.context.view_layer.update()
+        control_depsgraph = bpy.context.evaluated_depsgraph_get()
+        control_eval = source_body.evaluated_get(control_depsgraph)
+        control_mesh = control_eval.to_mesh()
+        control_before = [control_eval.matrix_world @ v.co for v in control_mesh.vertices]
+        control_eval.to_mesh_clear()
+        control_bone.rotation_mode = 'QUATERNION'
+        control_bone.rotation_quaternion = Quaternion((0.0, 0.0, 1.0), 1.0)
+        bpy.context.view_layer.update()
+        control_depsgraph = bpy.context.evaluated_depsgraph_get()
+        control_eval = source_body.evaluated_get(control_depsgraph)
+        control_mesh = control_eval.to_mesh()
+        control_after = [control_eval.matrix_world @ v.co for v in control_mesh.vertices]
+        control_eval.to_mesh_clear()
+        control_delta = max(((a - b).length for a, b in zip(control_before, control_after)), default=0.0)
+        control_bone.matrix_basis = control_basis
+        control_bone.rotation_mode = control_mode
+        for constraint, old_mute in control_constraints:
+            constraint.mute = old_mute
+        bpy.context.view_layer.update()
+        log(f"ORIGINAL RIG CONTROL TEST: upperarm_L max_vertex_displacement={control_delta:.6f}")
+
 # Replace the source body, keeping its rig, and retain the updated OBJ chest patch.
 bpy.data.objects.remove(source_body, do_unlink=True)
 user_body.name = 'Gilla'
