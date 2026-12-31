@@ -439,14 +439,25 @@ user_body.data.name = 'Gilla_Updated_Mesh'
 player_objects.discard(source_body)
 player_objects.add(user_body)
 player_meshes = [user_body]
+
+# Keep the precise cosmetic meshes and placements authored in the user's OBJ.
+# The old pipeline deleted these meshes and substituted newly positioned GLBs.
+user_cosmetic_objects = [
+    obj for obj in user_obj_meshes
+    if obj not in {user_body, user_belly_patch}
+    and obj.name.lower().startswith('cos_')
+]
+user_cosmetics_by_name = {obj.name.lower().replace('.001', ''): obj for obj in user_cosmetic_objects}
+for obj in user_cosmetic_objects:
+    log(f'KEEP USER COSMETIC: {obj.name}; location={tuple(obj.matrix_world.translation)}; dimensions={tuple(obj.dimensions)}')
 for imported_obj in list(user_obj_objects):
-    if imported_obj not in {user_body, user_belly_patch}:
+    if imported_obj not in {user_body, user_belly_patch, *user_cosmetic_objects}:
         bpy.data.objects.remove(imported_obj, do_unlink=True)
 if user_belly_patch:
     user_belly_patch.name = 'Gilla_Belly_Patch'
     log(f'USER BELLY PATCH: imported {len(user_belly_patch.data.vertices)} verts; UV layers={len(user_belly_patch.data.uv_layers)}')
 else:
-    log('WARNING: OBJ contains no Gilla_Belly_Patch mesh; generated patch fallback will be used.')
+    raise RuntimeError('The supplied OBJ is missing its chest patch mesh.')
 
 # Repair external image references from the original source bundle before any# export. The native .blend lives beside the original textures in the nested ZIP.
 texture_roots = [player_model.parent, player_dir]
@@ -486,11 +497,37 @@ if body_material:
     source_pixels = np.empty(width * height * 4, dtype=np.float32)
     source_albedo.pixels.foreach_get(source_pixels)
     source_pixels = source_pixels.reshape((height, width, 4))
-    value = np.clip(np.max(source_pixels[:, :, :3], axis=2) * 1.25 + 0.03, 0.0, 1.0)
-    blue_pixels = np.empty_like(source_pixels)
-    blue_pixels[:, :, 0] = value * 0.012
-    blue_pixels[:, :, 1] = value * 0.23
-    blue_pixels[:, :, 2] = value * 0.90
+    fur_mask_path = next(iter(player_dir.rglob('Gilla_FurMask.png')), None)
+    if fur_mask_path is None:
+        raise RuntimeError('Original Gilla_FurMask.png was not found; refusing to recolour the face blindly.')
+    fur_mask_image = bpy.data.images.load(str(fur_mask_path), check_existing=True)
+    if tuple(fur_mask_image.size) != (width, height):
+        raise RuntimeError(f'Fur mask dimensions {tuple(fur_mask_image.size)} do not match albedo {(width, height)}.')
+    mask_values = np.empty(width * height * 4, dtype=np.float32)
+    fur_mask_image.pixels.foreach_get(mask_values)
+    mask_pixels = mask_values.reshape((height, width, 4))
+    mask_gray = np.max(mask_pixels[:, :, :3], axis=2)
+    # White areas in the supplied fur mask are recoloured; unmasked face/muzzle
+    # pixels retain their original albedo colors exactly.
+    mask = np.clip((mask_gray - 0.20) / 0.60, 0.0, 1.0)
+    mask = mask * mask * (3.0 - 2.0 * mask)
+    mask_coverage = float(np.mean(mask > 0.5))
+    log(f'FUR MASK: size={(width, height)}; mean={float(mask.mean()):.4f}; white_coverage={mask_coverage:.1%}')
+    if mask_coverage < 0.10 or mask_coverage > 0.92:
+        raise RuntimeError(f'Fur mask coverage {mask_coverage:.1%} is implausible; refusing to bake a damaged face texture.')
+    luminance = np.clip(
+        source_pixels[:, :, 0] * 0.2126 +
+        source_pixels[:, :, 1] * 0.7152 +
+        source_pixels[:, :, 2] * 0.0722,
+        0.0, 1.0
+    )
+    blue_pixels = source_pixels.copy()
+    fur_blue = np.empty_like(source_pixels[:, :, :3])
+    fur_blue[:, :, 0] = luminance * 0.012
+    fur_blue[:, :, 1] = luminance * 0.30
+    fur_blue[:, :, 2] = luminance * 0.92
+    blend_mask = mask[:, :, None]
+    blue_pixels[:, :, :3] = source_pixels[:, :, :3] * (1.0 - blend_mask) + fur_blue * blend_mask
     blue_pixels[:, :, 3] = source_pixels[:, :, 3]
     blue_image = bpy.data.images.new('Gilla_Albedo_Blue', width=width, height=height, alpha=True)
     blue_image.pixels.foreach_set(blue_pixels.ravel())
@@ -638,45 +675,45 @@ if head_width <= 0:
     raise RuntimeError("Unable to estimate head width.")
 log(f"Head estimate: center=({head_center.x:.4f}, {head_center.y:.4f}, {head_center.z:.4f}), width={head_width:.4f}, height={hdim.z:.4f}")
 
-# The imported Unity-style character is treated as upright (Z-up) and facing -Y.
-# Cosmetic assets are kept in their authored rotation; this gives stable, repeatable placements.
-front_sign = -1.0
+# Keep the user's cosmetic positions exactly as saved in the OBJ.
+# Import the official cosmetic GLBs only to borrow their original materials/textures.
+cosmetic_destinations = {'Hat': 'cos_tophat', 'Glasses': 'cos_shades', 'Backpack': 'cos_backpack'}
 for title, archive_path, label in COSMETICS:
-    asset_dir = extract_zip(archive_path, WORK / label.lower())
+    asset_dir = extract_zip(archive_path, WORK / ('material_source_' + label.lower()))
     cosmetic_model = choose_model(asset_dir, cosmetic=True)
-    imported = import_asset(cosmetic_model)
-    cosmetic_meshes = [o for o in imported if o.type == "MESH"]
-    source = bounds(cosmetic_meshes)
-    bounds_text(label + " SOURCE", source)
-    smin, smax, sd = source
-
-    if label == "Hat":
-        target_width = head_width * 1.38
-        horizontal_size = max(sd.x, sd.y)
-        scale = target_width / max(horizontal_size, 1e-6)
-        target = Vector((head_center.x, head_center.y, hmax.z + sd.z * scale * 0.5))
-        bone = head_bone
-    elif label == "Glasses":
-        target_width = head_width * 1.08
-        horizontal_size = max(sd.x, sd.y)
-        scale = target_width / max(horizontal_size, 1e-6)
-        # Place the lenses just in front of the face, at the upper-middle of the head.
-        front_y = hmin.y if front_sign < 0 else hmax.y
-        target = Vector((head_center.x, front_y + front_sign * head_width * 0.035, head_center.z + hdim.z * 0.08))
-        bone = head_bone
+    source_objects = import_asset(cosmetic_model)
+    source_meshes = [obj for obj in source_objects if obj.type == 'MESH']
+    destination = user_cosmetics_by_name.get(cosmetic_destinations[label])
+    if destination is None:
+        raise RuntimeError(f'Updated OBJ is missing {cosmetic_destinations[label]} mesh; do not replace it with a guessed placement.')
+    source_materials = []
+    for source_mesh in source_meshes:
+        for slot in source_mesh.material_slots:
+            material = slot.material
+            if material and material not in source_materials:
+                source_materials.append(material)
+    if not source_materials:
+        raise RuntimeError(f'{label} source GLB did not provide any textured materials.')
+    destination.data.materials.clear()
+    for material in source_materials:
+        destination.data.materials.append(material)
+    # When source and destination face counts match, preserve the original
+    # per-face material regions. Otherwise use the first source cosmetic material.
+    source_reference = max(source_meshes, key=lambda obj: len(obj.data.polygons), default=None)
+    if source_reference and len(source_reference.data.polygons) == len(destination.data.polygons):
+        for source_polygon, target_polygon in zip(source_reference.data.polygons, destination.data.polygons):
+            target_polygon.material_index = min(source_polygon.material_index, len(source_materials) - 1)
     else:
-        target_width = head_width * 0.95
-        horizontal_size = max(sd.x, sd.y)
-        scale = target_width / max(horizontal_size, 1e-6)
-        # Backpack sits behind the torso, opposite the face direction.
-        back_y = pmax.y if front_sign < 0 else pmin.y
-        target = Vector((head_center.x, back_y - front_sign * head_width * 0.12, pmin.z + pdim.z * 0.53))
-        bone = back_bone
+        for polygon in destination.data.polygons:
+            polygon.material_index = 0
+    log(f'COSMETIC TEXTURE TRANSFER: {destination.name}; materials={[m.name for m in source_materials]}; target_faces={len(destination.data.polygons)}; source_faces={len(source_reference.data.polygons) if source_reference else 0}; placement_preserved=True')
+    # Remove the borrowed GLB geometry; retain only the user's original OBJ mesh.
+    for source_obj in list(source_objects):
+        if source_obj.name in bpy.data.objects:
+            bpy.data.objects.remove(source_obj, do_unlink=True)
 
-    attach_group(imported, label, source, scale, target, armature, bone)
-    final_cosmetic_bounds = bounds(cosmetic_meshes)
-    bounds_text(label + " FINAL", final_cosmetic_bounds)
-
+if len(user_cosmetic_objects) != 3:
+    raise RuntimeError(f'Expected 3 original OBJ cosmetics; found {len(user_cosmetic_objects)}')
 # Validate the new OBJ body with armature actions/NLA temporarily disabled.
 scene = bpy.context.scene
 original_frame = scene.frame_current
