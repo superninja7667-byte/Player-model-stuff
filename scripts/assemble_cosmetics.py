@@ -57,7 +57,7 @@ def choose_model(folder, cosmetic=False):
             continue
         if not cosmetic and any(x in relative_name for x in ("cosmetic", "hat", "shades", "backpack")):
             continue
-        ext_score = {".glb": 100, ".fbx": 95, ".blend": 90, ".gltf": 85, ".dae": 70, ".obj": 60}[p.suffix.lower()]
+        ext_score = {".fbx": 250, ".glb": 200, ".gltf": 190, ".blend": 100, ".dae": 70, ".obj": 60}[p.suffix.lower()]
         name_score = sum(35 for word in ("player", "model", "monkey", "gorilla", "avatar", "character") if word in relative_name)
         size_score = min(p.stat().st_size / 100000.0, 30)
         candidates.append((ext_score + name_score + size_score, p.stat().st_size, p))
@@ -98,9 +98,15 @@ def bounds(objects):
         if obj.type != "MESH":
             continue
         try:
-            points.extend(obj.matrix_world @ Vector(corner) for corner in obj.bound_box)
+            if len(obj.data.vertices):
+                points.extend(obj.matrix_world @ vertex.co for vertex in obj.data.vertices)
+            else:
+                points.extend(obj.matrix_world @ Vector(corner) for corner in obj.bound_box)
         except Exception:
-            pass
+            try:
+                points.extend(obj.matrix_world @ Vector(corner) for corner in obj.bound_box)
+            except Exception:
+                pass
     if not points:
         raise RuntimeError("Could not calculate mesh bounds.")
     mins = Vector((min(p.x for p in points), min(p.y for p in points), min(p.z for p in points)))
