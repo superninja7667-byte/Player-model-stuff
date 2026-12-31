@@ -224,6 +224,15 @@ body_material = bpy.data.materials.get("Gilla_Body")
 if body_material:
     body_material.diffuse_color = (0.01, 0.10, 0.62, 1.0)
     if body_material.use_nodes and body_material.node_tree:
+        for node in body_material.node_tree.nodes:
+            log(f"BODY NODE: name={node.name}; type={node.type}; label={node.label}; group={getattr(node, 'node_tree', None).name if getattr(node, 'node_tree', None) else None}")
+            for socket in node.inputs:
+                if socket.enabled and (hasattr(socket, "default_value") or socket.is_linked):
+                    value = getattr(socket, "default_value", None)
+                    if isinstance(value, (float, int)) or hasattr(value, "__len__"):
+                        log(f"  INPUT {node.name}.{socket.name}: linked={socket.is_linked}; value={value}")
+        for link in body_material.node_tree.links:
+            log(f"BODY LINK: {link.from_node.name}.{link.from_socket.name} -> {link.to_node.name}.{link.to_socket.name}")
         principled = next((n for n in body_material.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
         if principled:
             base = principled.inputs.get("Base Color")
@@ -267,7 +276,7 @@ for body_obj in player_meshes:
     for polygon in body_obj.data.polygons:
         center_world = body_obj.matrix_world @ polygon.center
         normal_world = (body_obj.matrix_world.to_3x3() @ polygon.normal).normalized()
-        ellipse = (center_world.x / 0.255) ** 2 + ((center_world.z - 0.455) / 0.175) ** 2
+        ellipse = (center_world.x / 0.18) ** 2 + ((center_world.z - 0.445) / 0.13) ** 2
         if normal_world.y < -0.25 and center_world.y < -0.055 and ellipse <= 1.0:
             polygon.material_index = belly_index
             belly_faces += 1
