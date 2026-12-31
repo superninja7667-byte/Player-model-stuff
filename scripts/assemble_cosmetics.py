@@ -278,6 +278,8 @@ for title, archive_path, label in COSMETICS:
         bone = back_bone
 
     attach_group(imported, label, source, scale, target, armature, bone)
+    final_cosmetic_bounds = bounds(cosmetic_meshes)
+    bounds_text(label + " FINAL", final_cosmetic_bounds)
 
 # Select only player objects that belong to the active view layer.
 bpy.ops.object.select_all(action="DESELECT")
