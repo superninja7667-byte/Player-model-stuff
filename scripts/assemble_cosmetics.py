@@ -5,6 +5,7 @@ import math
 import numpy as np
 from pathlib import Path
 from mathutils import Vector
+from mathutils.bvhtree import BVHTree
 
 ROOT = Path(os.environ.get("GITHUB_WORKSPACE", ".")).resolve()
 WORK = ROOT / "_cosmetic_work"
@@ -231,6 +232,29 @@ for slot in source_body.material_slots:
 if same_topology:
     for src_poly, dst_poly in zip(source_body.data.polygons, user_body.data.polygons):
         dst_poly.material_index = src_poly.material_index
+else:
+    # OBJ has a different triangulation/vertex count. Recover per-face material
+    # assignments (especially eyes) by nearest point on the original rigged surface.
+    source_world_vertices = [source_body.matrix_world @ vertex.co for vertex in source_body.data.vertices]
+    source_polygons = [tuple(poly.vertices) for poly in source_body.data.polygons]
+    source_bvh = BVHTree.FromPolygons(source_world_vertices, source_polygons, all_triangles=False)
+    material_counts = {}
+    material_distance_total = 0.0
+    material_mapped = 0
+    bpy.context.view_layer.update()
+    for destination_poly in user_body.data.polygons:
+        center_world = user_body.matrix_world @ destination_poly.center
+        nearest = source_bvh.find_nearest(center_world)
+        if nearest and nearest[2] is not None and nearest[2] >= 0:
+            source_poly = source_body.data.polygons[nearest[2]]
+            material_index = min(source_poly.material_index, max(0, len(user_body.data.materials) - 1))
+            destination_poly.material_index = material_index
+            material_name = user_body.data.materials[material_index].name if user_body.data.materials else "None"
+            material_counts[material_name] = material_counts.get(material_name, 0) + 1
+            material_distance_total += nearest[3]
+            material_mapped += 1
+    mean_material_distance = material_distance_total / max(material_mapped, 1)
+    log(f"TRANSFERRED FACE MATERIALS: mapped={material_mapped}/{len(user_body.data.polygons)}; counts={material_counts}; mean_surface_distance={mean_material_distance:.6f}")
 
 # Restore skinning weights.
 for group in list(user_body.vertex_groups):
@@ -262,6 +286,22 @@ else:
     user_body.select_set(True)
     bpy.ops.object.modifier_apply(modifier=transfer.name)
 log(f'RESTORED VERTEX GROUPS: {len(user_body.vertex_groups)}; exact topology={same_topology}')
+# Validate that the transferred groups are populated and correspond to actual bones.
+bone_names = {bone.name for bone in source_armature.data.bones}
+group_names = {group.name for group in user_body.vertex_groups}
+matching_bone_groups = sorted(group_names & bone_names)
+weighted_vertices = 0
+weight_sum = 0.0
+for vertex in user_body.data.vertices:
+    valid_weights = [membership.weight for membership in vertex.groups if membership.weight > 0.0001]
+    if valid_weights:
+        weighted_vertices += 1
+        weight_sum += sum(valid_weights)
+weight_coverage = weighted_vertices / max(len(user_body.data.vertices), 1)
+average_weight_sum = weight_sum / max(weighted_vertices, 1)
+log(f'RIG WEIGHT VALIDATION: weighted_vertices={weighted_vertices}/{len(user_body.data.vertices)} ({weight_coverage:.1%}); matching_bone_groups={len(matching_bone_groups)}/{len(bone_names)}; average_weight_sum={average_weight_sum:.4f}; groups={matching_bone_groups}')
+if weight_coverage < 0.85 or len(matching_bone_groups) < 12:
+    raise RuntimeError(f'Rig weight transfer validation failed: coverage={weight_coverage:.1%}, matching bone groups={len(matching_bone_groups)}')
 
 # Keep the updated OBJ geometry aligned to the original rig's body center.
 src_min, src_max, src_dim = bounds([source_body])
@@ -541,6 +581,35 @@ for title, archive_path, label in COSMETICS:
     attach_group(imported, label, source, scale, target, armature, bone)
     final_cosmetic_bounds = bounds(cosmetic_meshes)
     bounds_text(label + " FINAL", final_cosmetic_bounds)
+
+# Validate that the restored armature actually deforms the imported OBJ body.
+bpy.context.view_layer.update()
+depsgraph = bpy.context.evaluated_depsgraph_get()
+evaluated_body = user_body.evaluated_get(depsgraph)
+evaluated_mesh = evaluated_body.to_mesh()
+before_pose = [evaluated_body.matrix_world @ vertex.co for vertex in evaluated_mesh.vertices]
+evaluated_body.to_mesh_clear()
+pose_test_bone = next((source_armature.pose.bones.get(name) for name in ("upperarm_L", "upperarm_R", "head", "spine") if source_armature.pose.bones.get(name)), None)
+if pose_test_bone is None:
+    raise RuntimeError("No suitable armature bone found for deformation test.")
+saved_basis = pose_test_bone.matrix_basis.copy()
+saved_mode = pose_test_bone.rotation_mode
+pose_test_bone.rotation_mode = "XYZ"
+pose_test_bone.rotation_euler.x += 0.25
+bpy.context.view_layer.update()
+depsgraph = bpy.context.evaluated_depsgraph_get()
+evaluated_body = user_body.evaluated_get(depsgraph)
+evaluated_mesh = evaluated_body.to_mesh()
+after_pose = [evaluated_body.matrix_world @ vertex.co for vertex in evaluated_mesh.vertices]
+evaluated_body.to_mesh_clear()
+deformation = max(((a - b).length for a, b in zip(before_pose, after_pose)), default=0.0)
+pose_test_bone.matrix_basis = saved_basis
+pose_test_bone.rotation_mode = saved_mode
+bpy.context.view_layer.update()
+log(f"RIG POSE TEST: bone={pose_test_bone.name}; max_vertex_displacement={deformation:.6f}")
+if deformation < 0.0001:
+    raise RuntimeError("Rig pose test failed: the updated OBJ body did not deform when a bone was rotated.")
+log(f"RIG RESTORED: bones={len(source_armature.data.bones)}; body armature modifiers={sum(1 for modifier in user_body.modifiers if modifier.type == 'ARMATURE')}; actions={len(bpy.data.actions)}")
 
 # Select only player objects that belong to the active view layer.
 bpy.ops.object.select_all(action="DESELECT")
