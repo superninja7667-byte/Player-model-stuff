@@ -218,39 +218,27 @@ for image_data in bpy.data.images:
     else:
         log(f"TEXTURE NOT FOUND: {image_data.name} ({image_data.filepath})")
 
-# Match the user's in-game blue monkey appearance. The supplied default body
-# shader is green; retain its fur/noise variation while tinting the body royal blue.
+# Match the user's in-game blue monkey appearance while retaining the original
+# procedural GILLA Fur shader and its surface detail.
 body_material = bpy.data.materials.get("Gilla_Body")
 if body_material:
-    body_material.diffuse_color = (0.01, 0.10, 0.62, 1.0)
+    blue = (0.005, 0.09, 0.48, 1.0)
+    body_material.diffuse_color = blue
     if body_material.use_nodes and body_material.node_tree:
-        for node in body_material.node_tree.nodes:
-            log(f"BODY NODE: name={node.name}; type={node.type}; label={node.label}; group={getattr(node, 'node_tree', None).name if getattr(node, 'node_tree', None) else None}")
-            for socket in node.inputs:
-                if socket.enabled and (hasattr(socket, "default_value") or socket.is_linked):
-                    value = getattr(socket, "default_value", None)
-                    if isinstance(value, (float, int)) or hasattr(value, "__len__"):
-                        log(f"  INPUT {node.name}.{socket.name}: linked={socket.is_linked}; value={value}")
-        for link in body_material.node_tree.links:
-            log(f"BODY LINK: {link.from_node.name}.{link.from_socket.name} -> {link.to_node.name}.{link.to_socket.name}")
-        principled = next((n for n in body_material.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
-        if principled:
-            base = principled.inputs.get("Base Color")
-            blue_tint = (0.012, 0.085, 0.52, 1.0)
-            if base and base.is_linked:
-                original_link = base.links[0]
-                original_output = original_link.from_socket
-                for link in list(base.links):
-                    body_material.node_tree.links.remove(link)
-                tint_node = body_material.node_tree.nodes.new("ShaderNodeMixRGB")
-                tint_node.blend_type = "MULTIPLY"
-                tint_node.inputs[0].default_value = 1.0
-                tint_node.inputs[2].default_value = blue_tint
-                body_material.node_tree.links.new(original_output, tint_node.inputs[1])
-                body_material.node_tree.links.new(tint_node.outputs["Color"], base)
-            elif base:
-                base.default_value = blue_tint
-            log(f"BODY TINT: royal blue applied to {body_material.name}")
+        fur_group = next(
+            (node for node in body_material.node_tree.nodes
+             if node.type == "GROUP" and node.node_tree and node.node_tree.name == "GILLA Fur"),
+            None
+        )
+        if fur_group:
+            fur_colour = fur_group.inputs.get("Fur Colour")
+            if fur_colour:
+                fur_colour.default_value = blue
+                log(f"BODY TINT: {fur_group.name}.Fur Colour set to royal blue {tuple(fur_colour.default_value)}")
+            else:
+                log("WARNING: GILLA Fur group has no Fur Colour input")
+        else:
+            log("WARNING: GILLA Fur shader group was not found; body shader left intact")
 
 # The screenshots show a warm brown oval chest patch. Assign a dedicated material
 # to front-facing torso polygons inside an oval, leaving the muzzle and limbs alone.
