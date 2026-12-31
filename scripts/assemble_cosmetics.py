@@ -531,17 +531,15 @@ if body_material:
     blend_mask = mask[:, :, None]
     blue_pixels[:, :, :3] = source_pixels[:, :, :3] * (1.0 - blend_mask) + fur_blue * blend_mask
 
-    # The original albedo contains a pale oval belly island. Recolor just that
-    # atlas island to fur blue so no white underlayer leaks around the brown patch.
+    # The original albedo has a pale oval torso island at this fixed atlas UV
+    # location. Recolor the island itself (not the face) to fur blue, leaving the
+    # separate OBJ brown patch as the only chest detail.
     yy, xx = np.mgrid[0:height, 0:width]
-    belly_ellipse = (((xx - 682.0) / 145.0) ** 2 + ((yy - 846.0) / 185.0) ** 2) <= 1.08
-    source_chroma = np.max(source_pixels[:, :, :3], axis=2) - np.min(source_pixels[:, :, :3], axis=2)
-    neutral_mask = np.clip((0.24 - source_chroma) / 0.18, 0.0, 1.0)
-    bright_mask = np.clip((luminance - 0.12) / 0.22, 0.0, 1.0)
-    belly_island_mask = (belly_ellipse * neutral_mask * bright_mask)[:, :, None]
+    belly_radius = np.sqrt(((xx - 682.0) / 145.0) ** 2 + ((yy - 846.0) / 185.0) ** 2)
+    belly_island_mask = np.clip((1.04 - belly_radius) / 0.08, 0.0, 1.0)[:, :, None]
     belly_coverage = float(np.mean(belly_island_mask[:, :, 0] > 0.5))
     blue_pixels[:, :, :3] = blue_pixels[:, :, :3] * (1.0 - belly_island_mask) + fur_blue * belly_island_mask
-    log(f'BELLY BASE ATLAS FIX: recolored pale torso island only; coverage={belly_coverage:.2%}')
+    log(f'BELLY BASE ATLAS FIX: recolored torso island to blue; coverage={belly_coverage:.2%}')
     blue_pixels[:, :, 3] = source_pixels[:, :, 3]
     blue_image = bpy.data.images.new('Gilla_Albedo_Blue', width=width, height=height, alpha=True)
     blue_image.pixels.foreach_set(blue_pixels.ravel())
@@ -647,15 +645,13 @@ else:
 belly_patch_obj = user_belly_patch
 body_obj = user_body
 if belly_patch_obj:
-    # The patch center in the OBJ is already aligned with the torso. Its footprint
-    # is too large for the reference, so shrink only the surface-plane axes.
-    patch_coords = [vertex.co.copy() for vertex in belly_patch_obj.data.vertices]
-    patch_center = sum(patch_coords, Vector((0.0, 0.0, 0.0))) / max(len(patch_coords), 1)
-    patch_scale_x = 0.75
-    patch_scale_vertical = 0.90
+    # Preserve the OBJ's original full oval and lift it slightly off the torso
+    # surface; its previous depth was almost exactly flush with the body mesh.
+    patch_front_offset = 0.018
     for vertex in belly_patch_obj.data.vertices:
-        vertex.co.x = patch_center.x + (vertex.co.x - patch_center.x) * patch_scale_x
+        vertex.co.z += patch_front_offset
     belly_patch_obj.data.update()
+    log(f'BELLY PATCH SURFACE OFFSET: +{patch_front_offset:.3f} OBJ depth units; original oval size preserved')
     patch_local = [vertex.co for vertex in belly_patch_obj.data.vertices]
     patch_min_local = Vector((min(v.x for v in patch_local), min(v.y for v in patch_local), min(v.z for v in patch_local)))
     patch_max_local = Vector((max(v.x for v in patch_local), max(v.y for v in patch_local), max(v.z for v in patch_local)))
@@ -684,7 +680,7 @@ if belly_patch_obj:
     bpy.context.view_layer.update()
 
     player_objects.add(belly_patch_obj)
-    log(f'USER BELLY PATCH RETEXTURED: {len(belly_patch_obj.data.vertices)} verts; UVs=planar; footprint_x={patch_scale_x:.2f}; footprint_vertical={patch_scale_vertical:.2f}; attached to torso')
+    log(f'USER BELLY PATCH RETEXTURED: {len(belly_patch_obj.data.vertices)} verts; UVs=planar; original oval size preserved; attached to torso')
 else:
     log('WARNING: OBJ belly patch missing; no replacement patch created.')
 # Find a separate head mesh when possible; otherwise estimate a head region near the top.
