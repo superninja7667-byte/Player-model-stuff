@@ -59,7 +59,7 @@ def choose_model(folder, cosmetic=False):
             continue
         if not cosmetic and any(x in relative_name for x in ("cosmetic", "hat", "shades", "backpack")):
             continue
-        ext_score = {".blend": 250, ".glb": 200, ".gltf": 190, ".fbx": 100, ".dae": 70, ".obj": 60}[p.suffix.lower()]
+        ext_score = {".fbx": 270, ".blend": 220, ".glb": 200, ".gltf": 190, ".dae": 70, ".obj": 60}[p.suffix.lower()]
         name_score = sum(35 for word in ("player", "model", "monkey", "gorilla", "avatar", "character") if word in relative_name)
         size_score = min(p.stat().st_size / 100000.0, 30)
         candidates.append((ext_score + name_score + size_score, p.stat().st_size, p))
