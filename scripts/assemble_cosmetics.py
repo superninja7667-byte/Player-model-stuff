@@ -57,7 +57,7 @@ def choose_model(folder, cosmetic=False):
             continue
         if not cosmetic and any(x in relative_name for x in ("cosmetic", "hat", "shades", "backpack")):
             continue
-        ext_score = {".fbx": 250, ".glb": 200, ".gltf": 190, ".blend": 100, ".dae": 70, ".obj": 60}[p.suffix.lower()]
+        ext_score = {".blend": 250, ".glb": 200, ".gltf": 190, ".fbx": 100, ".dae": 70, ".obj": 60}[p.suffix.lower()]
         name_score = sum(35 for word in ("player", "model", "monkey", "gorilla", "avatar", "character") if word in relative_name)
         size_score = min(p.stat().st_size / 100000.0, 30)
         candidates.append((ext_score + name_score + size_score, p.stat().st_size, p))
@@ -83,11 +83,8 @@ def import_asset(path):
     elif ext == ".dae":
         bpy.ops.wm.collada_import(filepath=str(path))
     elif ext == ".blend":
-        with bpy.data.libraries.load(str(path), link=False) as (data_from, data_to):
-            data_to.objects = list(data_from.objects)
-        for obj in data_to.objects:
-            if obj is not None:
-                bpy.context.scene.collection.objects.link(obj)
+        # Open the author's full Blender scene so collections, meshes, rig, and materials remain intact.
+        bpy.ops.wm.open_mainfile(filepath=str(path), load_ui=False)
     else:
         raise RuntimeError(f"Unsupported model format: {path}")
     return set(bpy.context.scene.objects) - before
