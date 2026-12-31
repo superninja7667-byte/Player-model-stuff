@@ -218,6 +218,64 @@ for image_data in bpy.data.images:
     else:
         log(f"TEXTURE NOT FOUND: {image_data.name} ({image_data.filepath})")
 
+# Match the user's in-game blue monkey appearance. The supplied default body
+# shader is green; retain its fur/noise variation while tinting the body royal blue.
+body_material = bpy.data.materials.get("Gilla_Body")
+if body_material:
+    body_material.diffuse_color = (0.01, 0.10, 0.62, 1.0)
+    if body_material.use_nodes and body_material.node_tree:
+        principled = next((n for n in body_material.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
+        if principled:
+            base = principled.inputs.get("Base Color")
+            blue_tint = (0.012, 0.085, 0.52, 1.0)
+            if base and base.is_linked:
+                original_link = base.links[0]
+                original_output = original_link.from_socket
+                for link in list(base.links):
+                    body_material.node_tree.links.remove(link)
+                tint_node = body_material.node_tree.nodes.new("ShaderNodeMixRGB")
+                tint_node.blend_type = "MULTIPLY"
+                tint_node.inputs[0].default_value = 1.0
+                tint_node.inputs[2].default_value = blue_tint
+                body_material.node_tree.links.new(original_output, tint_node.inputs[1])
+                body_material.node_tree.links.new(tint_node.outputs["Color"], base)
+            elif base:
+                base.default_value = blue_tint
+            log(f"BODY TINT: royal blue applied to {body_material.name}")
+
+# The screenshots show a warm brown oval chest patch. Assign a dedicated material
+# to front-facing torso polygons inside an oval, leaving the muzzle and limbs alone.
+belly_mat = bpy.data.materials.get("Gilla_Belly_Brown")
+if not belly_mat:
+    belly_mat = bpy.data.materials.new("Gilla_Belly_Brown")
+belly_mat.diffuse_color = (0.20, 0.12, 0.075, 1.0)
+belly_mat.use_nodes = True
+belly_bsdf = next((n for n in belly_mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
+if belly_bsdf:
+    belly_bsdf.inputs["Base Color"].default_value = (0.18, 0.095, 0.045, 1.0)
+    belly_bsdf.inputs["Roughness"].default_value = 0.94
+belly_faces = 0
+for body_obj in player_meshes:
+    if body_obj.name != "Gilla":
+        continue
+    existing_slots = [slot.material for slot in body_obj.material_slots]
+    try:
+        belly_index = existing_slots.index(belly_mat)
+    except ValueError:
+        body_obj.data.materials.append(belly_mat)
+        belly_index = len(body_obj.data.materials) - 1
+    for polygon in body_obj.data.polygons:
+        center_world = body_obj.matrix_world @ polygon.center
+        normal_world = (body_obj.matrix_world.to_3x3() @ polygon.normal).normalized()
+        ellipse = (center_world.x / 0.255) ** 2 + ((center_world.z - 0.455) / 0.175) ** 2
+        if normal_world.y < -0.25 and center_world.y < -0.055 and ellipse <= 1.0:
+            polygon.material_index = belly_index
+            belly_faces += 1
+    log(f"BODY MATERIAL SLOTS: {[slot.material.name if slot.material else None for slot in body_obj.material_slots]}")
+    log(f"BODY POLYGONS: {len(body_obj.data.polygons)}; brown belly faces assigned={belly_faces}")
+if belly_faces == 0:
+    log("WARNING: no belly faces matched the brown patch region; keep default belly material")
+
 player_bounds = bounds(player_meshes)
 bounds_text("PLAYER", player_bounds)
 pmin, pmax, pdim = player_bounds
