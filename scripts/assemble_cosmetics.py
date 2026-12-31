@@ -135,16 +135,19 @@ def attach_group(imported, label, source_bounds, scale, target, armature=None, b
 
     empty.location = target
     empty.scale = (scale, scale, scale)
+    bpy.context.view_layer.update()
+    world = empty.matrix_world.copy()
+    log(f"{label} target matrix: ({world.translation.x:.4f}, {world.translation.y:.4f}, {world.translation.z:.4f})")
 
     if armature and bone_name:
-        # Preserve the placed world transform. Blender computes the correct local
-        # transform for the bone parent when matrix_world is restored; setting an
-        # extra inverse here would apply the bone offset twice.
-        world = empty.matrix_world.copy()
+        # Update the dependency graph after setting the bone parent, then restore
+        # the previously evaluated world matrix to preserve the visual placement.
         empty.parent = armature
         empty.parent_type = "BONE"
         empty.parent_bone = bone_name
+        bpy.context.view_layer.update()
         empty.matrix_world = world
+        bpy.context.view_layer.update()
         placed = empty.matrix_world.translation
         log(f"{label} parented to bone: {bone_name}; world=({placed.x:.4f}, {placed.y:.4f}, {placed.z:.4f})")
     log(f"{label}: scale={scale:.5f}, target=({target.x:.4f}, {target.y:.4f}, {target.z:.4f})")
