@@ -90,20 +90,28 @@ def import_asset(path):
     return set(bpy.context.scene.objects) - before
 
 def bounds(objects):
+    # Use evaluated geometry so Armature modifiers and the current character pose
+    # are reflected in the measurements used for cosmetic placement.
     points = []
+    depsgraph = bpy.context.evaluated_depsgraph_get()
     for obj in objects:
         if obj.type != "MESH":
             continue
+        evaluated = None
+        evaluated_mesh = None
         try:
-            if len(obj.data.vertices):
-                points.extend(obj.matrix_world @ vertex.co for vertex in obj.data.vertices)
+            evaluated = obj.evaluated_get(depsgraph)
+            evaluated_mesh = evaluated.to_mesh()
+            if evaluated_mesh and len(evaluated_mesh.vertices):
+                points.extend(evaluated.matrix_world @ vertex.co for vertex in evaluated_mesh.vertices)
             else:
                 points.extend(obj.matrix_world @ Vector(corner) for corner in obj.bound_box)
-        except Exception:
-            try:
-                points.extend(obj.matrix_world @ Vector(corner) for corner in obj.bound_box)
-            except Exception:
-                pass
+        except Exception as exc:
+            log(f"Bounds fallback for {obj.name}: {type(exc).__name__}: {exc}")
+            points.extend(obj.matrix_world @ Vector(corner) for corner in obj.bound_box)
+        finally:
+            if evaluated is not None and evaluated_mesh is not None:
+                evaluated.to_mesh_clear()
     if not points:
         raise RuntimeError("Could not calculate mesh bounds.")
     mins = Vector((min(p.x for p in points), min(p.y for p in points), min(p.z for p in points)))
@@ -205,10 +213,15 @@ if armature:
     log(f"Armature found: {armature.name}; head bone={head_bone}; torso bone={back_bone}")
     if head_bone:
         head_data = armature.data.bones.get(head_bone)
+        head_pose = armature.pose.bones.get(head_bone)
         if head_data:
             head_a = armature.matrix_world @ head_data.head_local
             head_b = armature.matrix_world @ head_data.tail_local
             log(f"HEAD BONE REST: head=({head_a.x:.4f},{head_a.y:.4f},{head_a.z:.4f}) tail=({head_b.x:.4f},{head_b.y:.4f},{head_b.z:.4f})")
+        if head_pose:
+            pose_a = armature.matrix_world @ head_pose.head
+            pose_b = armature.matrix_world @ head_pose.tail
+            log(f"HEAD BONE POSE: head=({pose_a.x:.4f},{pose_a.y:.4f},{pose_a.z:.4f}) tail=({pose_b.x:.4f},{pose_b.y:.4f},{pose_b.z:.4f})")
 else:
     log("No armature found; cosmetics will be attached to the player root.")
 
@@ -315,7 +328,7 @@ try:
     cam.location = target + Vector((0, -distance, distance * 0.12))
     cam.rotation_euler = (target - cam.location).to_track_quat("-Z", "Y").to_euler()
     cam.data.type = "ORTHO"
-    cam.data.ortho_scale = max(pdim.x, pdim.z) * 1.35
+    cam.data.ortho_scale = max(pdim.x, pdim.z) * 1.65
     scene.render.image_settings.file_format = "PNG"
     scene.render.filepath = str(OUT / "front-preview.png")
     bpy.ops.render.render(write_still=True)
