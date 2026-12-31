@@ -486,11 +486,11 @@ if body_material:
     source_pixels = np.empty(width * height * 4, dtype=np.float32)
     source_albedo.pixels.foreach_get(source_pixels)
     source_pixels = source_pixels.reshape((height, width, 4))
-    value = np.clip(np.max(source_pixels[:, :, :3], axis=2), 0.0, 1.0)
+    value = np.clip(np.max(source_pixels[:, :, :3], axis=2) * 1.25 + 0.03, 0.0, 1.0)
     blue_pixels = np.empty_like(source_pixels)
     blue_pixels[:, :, 0] = value * 0.012
-    blue_pixels[:, :, 1] = value * 0.19
-    blue_pixels[:, :, 2] = value * 0.78
+    blue_pixels[:, :, 1] = value * 0.23
+    blue_pixels[:, :, 2] = value * 0.90
     blue_pixels[:, :, 3] = source_pixels[:, :, 3]
     blue_image = bpy.data.images.new('Gilla_Albedo_Blue', width=width, height=height, alpha=True)
     blue_image.pixels.foreach_set(blue_pixels.ravel())
@@ -547,7 +547,7 @@ for py in range(256):
         wave = (math.sin(px * 0.19 + py * 0.07) + math.sin(py * 0.23 - px * 0.11) + math.sin((px + py) * 0.047)) / 6.0
         grain = (((px * 17 + py * 31) % 23) / 23.0 - 0.5) * 0.045
         shade = max(0.0, min(1.0, 0.52 + wave + grain))
-        belly_pixels.extend((0.075 + shade * 0.095, 0.038 + shade * 0.052, 0.020 + shade * 0.030, 1.0))
+        belly_pixels.extend((0.095 + shade * 0.11, 0.052 + shade * 0.066, 0.030 + shade * 0.038, 1.0))
 belly_texture.image.pixels.foreach_set(belly_pixels)
 belly_texture.image.filepath_raw = str(OUT / 'Gilla_Belly_Texture.png')
 belly_texture.image.file_format = 'PNG'
@@ -806,9 +806,9 @@ try:
         light_obj.location = location
         light_obj.rotation_euler = (Vector(((pmin.x+pmax.x)*0.5, (pmin.y+pmax.y)*0.5, (pmin.z+pmax.z)*0.5)) - light_obj.location).to_track_quat("-Z", "Y").to_euler()
         return light_obj
-    add_area_light("Preview Key", (3.0, -4.0, 4.0), 230, 4.0, (1.0, 0.86, 0.72))
-    add_area_light("Preview Fill", (-3.0, -3.0, 2.2), 75, 3.5, (0.65, 0.78, 1.0))
-    add_area_light("Preview Rim", (0.5, 3.0, 3.0), 110, 3.0, (0.75, 0.85, 1.0))
+    add_area_light("Preview Key", (3.0, -4.0, 4.0), 285, 4.0, (1.0, 0.86, 0.72))
+    add_area_light("Preview Fill", (-3.0, -3.0, 2.2), 110, 3.5, (0.65, 0.78, 1.0))
+    add_area_light("Preview Rim", (0.5, 3.0, 3.0), 150, 3.0, (0.75, 0.85, 1.0))
     cam_data = bpy.data.cameras.new("PreviewCamera")
     cam = bpy.data.objects.new("PreviewCamera", cam_data)
     scene.collection.objects.link(cam)
