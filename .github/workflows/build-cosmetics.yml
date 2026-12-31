@@ -1,0 +1,41 @@
+name: Build monkey model with cosmetics
+
+on:
+  push:
+    branches:
+      - cosmetic-build
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  assemble:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out project assets
+        uses: actions/checkout@v4
+
+      - name: Install Blender
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y blender
+
+      - name: Assemble player and cosmetics
+        run: |
+          blender --background --factory-startup --python scripts/assemble_cosmetics.py
+
+      - name: Package results
+        run: |
+          cd build-output
+          zip -r ../gilla-monkey-cosmetics-build.zip .
+
+      - name: Upload Blender project and preview
+        uses: actions/upload-artifact@v4
+        with:
+          name: gilla-monkey-cosmetics-build
+          path: |
+            build-output/*
+            gilla-monkey-cosmetics-build.zip
+          if-no-files-found: error
+          retention-days: 14
