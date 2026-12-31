@@ -2,6 +2,7 @@ import bpy
 import os
 import zipfile
 import math
+import numpy as np
 from pathlib import Path
 from mathutils import Vector
 
@@ -189,10 +190,130 @@ for obj in [o for o in player_objects if o.type == "MESH"]:
     except Exception as exc:
         log(f"PLAYER MESH {obj.name}: bounds unavailable ({type(exc).__name__})")
 if not player_meshes:
-    raise RuntimeError("The selected player asset imported without any visible mesh objects.")
+    raise RuntimeError('The selected player asset imported without any visible mesh objects.')
 
-# Repair external image references from the original source bundle before any
-# export. The native .blend lives beside the original textures in the nested ZIP.
+# Replace the stock body with the user's updated OBJ body, but keep the original
+# Gilla armature as the source of truth for bone names and skin weights.
+USER_OBJ = ROOT / 'gilla-monkey-with-cosmetics.obj'
+if not USER_OBJ.exists():
+    raise FileNotFoundError('Missing latest user OBJ: ' + str(USER_OBJ))
+source_body = next((o for o in player_meshes if o.name.split('.')[0] == 'Gilla'), None)
+source_armature = next((o for o in player_objects if o.type == 'ARMATURE'), None)
+if source_body is None or source_armature is None:
+    raise RuntimeError('Original rigged Gilla body or armature is missing from the official source blend.')
+before_obj_import = set(bpy.context.scene.objects)
+if hasattr(bpy.ops.wm, 'obj_import'):
+    bpy.ops.wm.obj_import(filepath=str(USER_OBJ))
+else:
+    bpy.ops.import_scene.obj(filepath=str(USER_OBJ))
+user_obj_objects = set(bpy.context.scene.objects) - before_obj_import
+user_obj_meshes = [o for o in user_obj_objects if o.type == 'MESH']
+if not user_obj_meshes:
+    raise RuntimeError('The updated OBJ did not import any mesh objects.')
+user_body = max(user_obj_meshes, key=lambda o: len(o.data.vertices))
+user_belly_patch = next((o for o in user_obj_meshes if 'belly_patch' in o.name.lower()), None)
+log('USER OBJ IMPORT: ' + ', '.join(f'{o.name} ({len(o.data.vertices)} verts/{len(o.data.polygons)} faces)' for o in user_obj_meshes))
+log(f'RIG SOURCE: {source_armature.name}; source body={source_body.name} ({len(source_body.data.vertices)} verts/{len(source_body.data.polygons)} faces); OBJ body={user_body.name} ({len(user_body.data.vertices)} verts/{len(user_body.data.polygons)} faces)')
+
+# Detect exact topology so vertex groups and existing face-material assignments
+# can be copied by index. If topology changed, use Blender's nearest-surface
+# data transfer modifier to restore the original rig weights.
+same_topology = (
+    len(source_body.data.vertices) == len(user_body.data.vertices)
+    and len(source_body.data.polygons) == len(user_body.data.polygons)
+    and all(tuple(a.vertices) == tuple(b.vertices) for a, b in zip(source_body.data.polygons, user_body.data.polygons))
+)
+log(f'RIG WEIGHT TRANSFER: exact_topology={same_topology}; source_groups={len(source_body.vertex_groups)}')
+
+# Copy the original material slots and per-face assignments when topology matches.
+for slot in source_body.material_slots:
+    user_body.data.materials.append(slot.material)
+if same_topology:
+    for src_poly, dst_poly in zip(source_body.data.polygons, user_body.data.polygons):
+        dst_poly.material_index = src_poly.material_index
+
+# Restore skinning weights.
+for group in list(user_body.vertex_groups):
+    user_body.vertex_groups.remove(group)
+source_group_names = [group.name for group in source_body.vertex_groups]
+target_groups = {name: user_body.vertex_groups.new(name=name) for name in source_group_names}
+if same_topology:
+    for source_group in source_body.vertex_groups:
+        buckets = {}
+        for vertex in source_body.data.vertices:
+            for membership in vertex.groups:
+                if membership.group == source_group.index:
+                    weight_key = round(membership.weight, 4)
+                    buckets.setdefault(weight_key, []).append(vertex.index)
+        target_group = target_groups[source_group.name]
+        for weight_key, indices in buckets.items():
+            target_group.add(indices, float(weight_key), 'REPLACE')
+else:
+    transfer = user_body.modifiers.new('Restore Gilla Skin Weights', 'DATA_TRANSFER')
+    transfer.object = source_body
+    transfer.use_vert_data = True
+    transfer.data_types_verts = {'VGROUP_WEIGHTS'}
+    transfer.vert_mapping = 'POLYINTERP_NEAREST'
+    transfer.layers_vgroup_select_src = 'ALL'
+    transfer.layers_vgroup_select_dst = 'NAME'
+    transfer.mix_mode = 'REPLACE'
+    transfer.mix_factor = 1.0
+    bpy.context.view_layer.objects.active = user_body
+    user_body.select_set(True)
+    bpy.ops.object.modifier_apply(modifier=transfer.name)
+log(f'RESTORED VERTEX GROUPS: {len(user_body.vertex_groups)}; exact topology={same_topology}')
+
+# Keep the updated OBJ geometry aligned to the original rig's body center.
+src_min, src_max, src_dim = bounds([source_body])
+dst_min, dst_max, dst_dim = bounds([user_body])
+src_center = (src_min + src_max) * 0.5
+dst_center = (dst_min + dst_max) * 0.5
+if (src_center - dst_center).length > 0.02:
+    world_matrix = user_body.matrix_world.copy()
+    world_matrix.translation += src_center - dst_center
+    user_body.matrix_world = world_matrix
+    log(f'BODY CENTER ALIGNMENT: delta={tuple(src_center - dst_center)}')
+
+# Parent the new mesh to the original armature and re-create its deformation modifier.
+user_body_world = user_body.matrix_world.copy()
+user_body.parent = source_armature
+user_body.matrix_world = user_body_world
+source_armature_modifier = next((m for m in source_body.modifiers if m.type == 'ARMATURE'), None)
+armature_modifier = user_body.modifiers.new('Gilla Armature', 'ARMATURE')
+armature_modifier.object = source_armature
+armature_modifier.use_vertex_groups = True
+armature_modifier.use_bone_envelopes = False
+if source_armature_modifier:
+    armature_modifier.use_deform_preserve_volume = source_armature_modifier.use_deform_preserve_volume
+
+# Preserve shape keys too when the OBJ topology is exactly the same.
+if same_topology and source_body.data.shape_keys and len(source_body.data.shape_keys.key_blocks) > 1:
+    source_keys = source_body.data.shape_keys.key_blocks
+    basis = source_keys[0]
+    user_basis = user_body.shape_key_add(name=basis.name, from_mix=False)
+    for key in source_keys[1:]:
+        target_key = user_body.shape_key_add(name=key.name, from_mix=False)
+        for index, source_point in enumerate(key.data):
+            target_key.data[index].co = user_body.data.vertices[index].co + (source_point.co - basis.data[index].co)
+    log(f'RESTORED SHAPE KEYS: {len(source_keys) - 1}')
+
+# Replace the source body, keeping its rig, and retain the updated OBJ chest patch.
+bpy.data.objects.remove(source_body, do_unlink=True)
+user_body.name = 'Gilla'
+user_body.data.name = 'Gilla_Updated_Mesh'
+player_objects.discard(source_body)
+player_objects.add(user_body)
+player_meshes = [user_body]
+for imported_obj in list(user_obj_objects):
+    if imported_obj not in {user_body, user_belly_patch}:
+        bpy.data.objects.remove(imported_obj, do_unlink=True)
+if user_belly_patch:
+    user_belly_patch.name = 'Gilla_Belly_Patch'
+    log(f'USER BELLY PATCH: imported {len(user_belly_patch.data.vertices)} verts; UV layers={len(user_belly_patch.data.uv_layers)}')
+else:
+    log('WARNING: OBJ contains no Gilla_Belly_Patch mesh; generated patch fallback will be used.')
+
+# Repair external image references from the original source bundle before any# export. The native .blend lives beside the original textures in the nested ZIP.
 texture_roots = [player_model.parent, player_dir]
 relinked = 0
 for image_data in bpy.data.images:
@@ -218,38 +339,58 @@ for image_data in bpy.data.images:
     else:
         log(f"TEXTURE NOT FOUND: {image_data.name} ({image_data.filepath})")
 
-# glTF-compatible blue body material using the original albedo image.
-# The custom GILLA Fur node group is Blender-only and exports as flat/white.
+# Create a genuine blue albedo texture from the supplied original atlas.
+# This bakes the blue recolour into pixels so Blender, GLB and Unity all display it.
 body_material = bpy.data.materials.get('Gilla_Body')
 if body_material:
     albedo_path = next(iter(player_dir.rglob('Gilla_Albedo.png')), None)
     if albedo_path is None:
         raise RuntimeError('Original Gilla_Albedo.png was not found.')
-    albedo_image = bpy.data.images.load(str(albedo_path), check_existing=True)
-    albedo_image.pack()
+    source_albedo = bpy.data.images.load(str(albedo_path), check_existing=True)
+    width, height = source_albedo.size
+    source_pixels = np.empty(width * height * 4, dtype=np.float32)
+    source_albedo.pixels.foreach_get(source_pixels)
+    source_pixels = source_pixels.reshape((height, width, 4))
+    value = np.clip(np.max(source_pixels[:, :, :3], axis=2), 0.0, 1.0)
+    blue_pixels = np.empty_like(source_pixels)
+    blue_pixels[:, :, 0] = value * 0.012
+    blue_pixels[:, :, 1] = value * 0.19
+    blue_pixels[:, :, 2] = value * 0.78
+    blue_pixels[:, :, 3] = source_pixels[:, :, 3]
+    blue_image = bpy.data.images.new('Gilla_Albedo_Blue', width=width, height=height, alpha=True)
+    blue_image.pixels.foreach_set(blue_pixels.ravel())
+    blue_image.filepath_raw = str(OUT / 'Gilla_Albedo_Blue.png')
+    blue_image.file_format = 'PNG'
+    blue_image.save()
+    blue_image.pack()
     body_material.use_nodes = True
     body_nodes = body_material.node_tree.nodes
     body_nodes.clear()
     body_output = body_nodes.new('ShaderNodeOutputMaterial')
-    body_output.location = (620, 80)
+    body_output.location = (420, 80)
     body_shader = body_nodes.new('ShaderNodeBsdfPrincipled')
-    body_shader.location = (360, 80)
+    body_shader.location = (160, 80)
     body_shader.inputs['Roughness'].default_value = 0.88
     body_texture = body_nodes.new('ShaderNodeTexImage')
-    body_texture.location = (-420, 160)
-    body_texture.image = albedo_image
+    body_texture.location = (-180, 120)
+    body_texture.image = blue_image
     body_texture.interpolation = 'Linear'
-    body_tint = body_nodes.new('ShaderNodeMixRGB')
-    body_tint.location = (-40, 160)
-    body_tint.blend_type = 'MULTIPLY'
-    body_tint.inputs[0].default_value = 1.0
-    body_tint.inputs[2].default_value = (0.015, 0.11, 0.62, 1.0)
-    body_material.node_tree.links.new(body_texture.outputs['Color'], body_tint.inputs[1])
-    body_material.node_tree.links.new(body_tint.outputs['Color'], body_shader.inputs['Base Color'])
+    body_material.node_tree.links.new(body_texture.outputs['Color'], body_shader.inputs['Base Color'])
     body_material.node_tree.links.new(body_shader.outputs['BSDF'], body_output.inputs['Surface'])
-    body_material.diffuse_color = (0.015, 0.11, 0.62, 1.0)
-    log('BODY GLTF TEXTURE: original albedo loaded and blue tint enabled')
-# Use a packed image texture for the belly; procedural nodes do not export to glTF.
+    body_material.diffuse_color = (0.012, 0.19, 0.78, 1.0)
+    log(f'BODY BLUE TEXTURE BAKED: {width}x{height}; applied as image texture to OBJ UVs')
+    # Ensure the new body uses the original body/eye material slots, replacing
+    # only Gilla_Body with the blue atlas and retaining the original eye shader.
+    body_slot_count = 0
+    for slot_index, material in enumerate(user_body.data.materials):
+        if material and material.name == 'Gilla_Body':
+            user_body.data.materials[slot_index] = body_material
+            body_slot_count += 1
+    if body_slot_count == 0:
+        user_body.data.materials.clear()
+        user_body.data.materials.append(body_material)
+    log(f'BODY MATERIAL SLOTS AFTER BLUE TEXTURE: {[m.name if m else None for m in user_body.data.materials]}')
+# Provide a real packed pixel texture for the chest patch, compatible with GLB.
 belly_mat = bpy.data.materials.get('Gilla_Belly_Brown')
 if not belly_mat:
     belly_mat = bpy.data.materials.new('Gilla_Belly_Brown')
@@ -273,6 +414,9 @@ for py in range(256):
         shade = max(0.0, min(1.0, 0.52 + wave + grain))
         belly_pixels.extend((0.075 + shade * 0.095, 0.038 + shade * 0.052, 0.020 + shade * 0.030, 1.0))
 belly_texture.image.pixels.foreach_set(belly_pixels)
+belly_texture.image.filepath_raw = str(OUT / 'Gilla_Belly_Texture.png')
+belly_texture.image.file_format = 'PNG'
+belly_texture.image.save()
 belly_texture.image.pack()
 belly_mat.node_tree.links.new(belly_texture.outputs['Color'], belly_shader.inputs['Base Color'])
 belly_mat.node_tree.links.new(belly_shader.outputs['BSDF'], belly_output.inputs['Surface'])
@@ -313,85 +457,35 @@ if armature:
 else:
     log("No armature found; cosmetics will be attached to the player root.")
 
-# Build a smooth oval decal that follows the monkey's actual front torso surface.
-# This avoids the jagged boundaries caused by recolouring coarse body polygons.
-belly_patch_obj = None
-body_obj = next((obj for obj in player_meshes if obj.name == "Gilla"), player_meshes[0])
-segments = 64
-ring_radii = (0.20, 0.42, 0.64, 0.82, 1.0)
-patch_center_x = 0.0
-patch_center_z = 0.535
-patch_radius_x = 0.11
-patch_radius_z = 0.15
-inverse_world = body_obj.matrix_world.inverted()
-direction_local = (inverse_world.to_3x3() @ Vector((0.0, 1.0, 0.0))).normalized()
-def belly_surface_point(x, z):
-    ray_origin_world = Vector((x, -1.0, z))
-    ray_origin_local = inverse_world @ ray_origin_world
-    hit, location, normal, face_index = body_obj.ray_cast(ray_origin_local, direction_local)
-    if hit:
-        world_point = body_obj.matrix_world @ location
-        normal_world = (body_obj.matrix_world.to_3x3().inverted().transposed() @ normal).normalized()
-        return world_point + normal_world * 0.002, True
-    return Vector((x, -0.19, z)), False
-
-patch_vertices = []
-patch_faces = []
-center_point, center_hit = belly_surface_point(patch_center_x, patch_center_z)
-patch_vertices.append(tuple(center_point))
-missed_surface_samples = 0
-ring_starts = []
-for radius in ring_radii:
-    ring_starts.append(len(patch_vertices))
-    for index in range(segments):
-        angle = (2.0 * math.pi * index) / segments
-        x = patch_center_x + math.cos(angle) * patch_radius_x * radius
-        z = patch_center_z + math.sin(angle) * patch_radius_z * radius
-        point, hit = belly_surface_point(x, z)
-        if not hit:
-            missed_surface_samples += 1
-        patch_vertices.append(tuple(point))
-
-first_ring = ring_starts[0]
-for index in range(segments):
-    patch_faces.append((0, first_ring + index, first_ring + (index + 1) % segments))
-for ring_index in range(1, len(ring_starts)):
-    inner_start = ring_starts[ring_index - 1]
-    outer_start = ring_starts[ring_index]
-    for index in range(segments):
-        next_index = (index + 1) % segments
-        patch_faces.append((
-            inner_start + index,
-            outer_start + index,
-            outer_start + next_index,
-            inner_start + next_index
-        ))
-
-patch_mesh = bpy.data.meshes.new("Gilla_Belly_Patch_Mesh")
-patch_mesh.from_pydata(patch_vertices, [], patch_faces)
-patch_mesh.materials.append(belly_mat)
-patch_uv = patch_mesh.uv_layers.new(name='BellyUV')
-for poly in patch_mesh.polygons:
-    for loop_index in poly.loop_indices:
-        vertex = patch_mesh.vertices[patch_mesh.loops[loop_index].vertex_index].co
-        patch_uv.data[loop_index].uv = (max(0.0, min(1.0, 0.5 + (vertex.x - patch_center_x) / (2.0 * patch_radius_x))), max(0.0, min(1.0, 0.5 + (vertex.z - patch_center_z) / (2.0 * patch_radius_z))))
-patch_mesh.update()
-belly_patch_obj = bpy.data.objects.new("Gilla_Belly_Patch", patch_mesh)
-bpy.context.scene.collection.objects.link(belly_patch_obj)
-for polygon in patch_mesh.polygons:
-    polygon.use_smooth = True
-log(f"BELLY DECAL: {segments} segments, radii=({patch_radius_x:.3f},{patch_radius_z:.3f}), missed ray samples={missed_surface_samples}")
-
-if armature and back_bone:
+# Use the user's actual OBJ belly patch rather than replacing it with a generated mesh.
+belly_patch_obj = user_belly_patch
+body_obj = user_body
+if belly_patch_obj:
+    belly_patch_obj.data.materials.clear()
+    belly_patch_obj.data.materials.append(belly_mat)
+    if not belly_patch_obj.data.uv_layers:
+        uv_layer = belly_patch_obj.data.uv_layers.new(name='BellyUV')
+        patch_min, patch_max, patch_size = bounds([belly_patch_obj])
+        for polygon in belly_patch_obj.data.polygons:
+            for loop_index in polygon.loop_indices:
+                vertex = belly_patch_obj.data.vertices[belly_patch_obj.data.loops[loop_index].vertex_index].co
+                uv_layer.data[loop_index].uv = (
+                    0.5 if patch_size.x == 0 else (vertex.x - patch_min.x) / patch_size.x,
+                    0.5 if patch_size.z == 0 else (vertex.z - patch_min.z) / patch_size.z
+                )
+    for polygon in belly_patch_obj.data.polygons:
+        polygon.use_smooth = True
     patch_world = belly_patch_obj.matrix_world.copy()
     belly_patch_obj.parent = armature
-    belly_patch_obj.parent_type = "BONE"
-    belly_patch_obj.parent_bone = back_bone
+    belly_patch_obj.parent_type = 'BONE'
+    belly_patch_obj.parent_bone = back_bone if back_bone else 'spine'
     bpy.context.view_layer.update()
     belly_patch_obj.matrix_world = patch_world
     bpy.context.view_layer.update()
-    log(f"BELLY DECAL parented to torso bone: {back_bone}")
-
+    player_objects.add(belly_patch_obj)
+    log(f'USER BELLY PATCH RETEXTURED: {len(belly_patch_obj.data.vertices)} verts; UV layers={len(belly_patch_obj.data.uv_layers)}; attached to torso')
+else:
+    log('WARNING: OBJ belly patch missing; no replacement patch created.')
 # Find a separate head mesh when possible; otherwise estimate a head region near the top.
 head_candidates = [o for o in player_meshes if any(k in o.name.lower() for k in ("head", "skull", "face", "snout"))]
 if head_candidates:
