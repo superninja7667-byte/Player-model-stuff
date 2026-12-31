@@ -1,3 +1,4 @@
+# final visual calibration: screenshot-matched fur blue and chest patch fit
 import bpy
 import os
 import zipfile
