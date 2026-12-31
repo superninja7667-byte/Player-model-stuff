@@ -244,11 +244,22 @@ for title, archive_path, label in COSMETICS:
 
     attach_group(imported, label, source, scale, target, armature, bone)
 
-# Make the character the active selection for the exported model.
+# Select only player objects that belong to the active view layer.
 bpy.ops.object.select_all(action="DESELECT")
-for obj in player_objects:
+visible_player_objects = [
+    obj for obj in player_objects
+    if bpy.context.view_layer.objects.get(obj.name) is not None
+]
+for obj in visible_player_objects:
     obj.select_set(True)
-bpy.context.view_layer.objects.active = next((o for o in player_objects if o.type == "ARMATURE"), player_meshes[0])
+active_player = next((o for o in visible_player_objects if o.type == "ARMATURE"), None)
+if active_player is None:
+    active_player = next((o for o in visible_player_objects if o.type == "MESH"), None)
+if active_player is not None:
+    bpy.context.view_layer.objects.active = active_player
+
+# Use a render engine supported by the build's Blender version.
+bpy.context.scene.render.engine = "BLENDER_WORKBENCH"
 
 # Save native Blender project.
 blend_path = OUT / "gilla-monkey-with-cosmetics.blend"
