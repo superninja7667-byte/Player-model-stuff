@@ -662,13 +662,13 @@ if belly_patch_obj:
     patch_center = sum(patch_coords, Vector((0.0, 0.0, 0.0))) / max(len(patch_coords), 1)
     half_x = max(abs(v.x - patch_center.x) for v in patch_coords)
     half_y = max(abs(v.y - patch_center.y) for v in patch_coords)
-    patch_scale_x = 0.84
-    patch_scale_y = 0.96
+    patch_scale_x = 0.90
+    patch_scale_y = 0.92
     for vertex in belly_patch_obj.data.vertices:
         nx = (vertex.co.x - patch_center.x) / max(half_x, 1e-8)
         ny = (vertex.co.y - patch_center.y) / max(half_y, 1e-8)
-        vertex.co.x = patch_center.x + math.copysign(abs(nx) ** 0.82, nx) * half_x * patch_scale_x
-        vertex.co.y = patch_center.y + math.copysign(abs(ny) ** 0.90, ny) * half_y * patch_scale_y
+        vertex.co.x = patch_center.x + math.copysign(abs(nx) ** 0.62, nx) * half_x * patch_scale_x
+        vertex.co.y = patch_center.y + math.copysign(abs(ny) ** 0.70, ny) * half_y * patch_scale_y
         vertex.co.z += 0.018
     belly_patch_obj.data.update()
     log(f'BELLY PATCH FIT: rounded-rectangle; scale_x={patch_scale_x:.2f}; scale_y={patch_scale_y:.2f}; center preserved; lifted 0.018')
