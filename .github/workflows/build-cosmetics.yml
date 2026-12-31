@@ -19,7 +19,7 @@ jobs:
       - name: Install Blender
         run: |
           sudo apt-get update
-          sudo apt-get install -y blender python3-numpy
+          sudo apt-get install -y blender python3-numpy libegl1 libgl1
 
       - name: Verify Blender dependencies
         run: |
@@ -27,7 +27,7 @@ jobs:
 
       - name: Assemble player and cosmetics
         run: |
-          blender --background --factory-startup --python-exit-code 1 --python scripts/assemble_cosmetics.py
+          LIBGL_ALWAYS_SOFTWARE=1 blender --background --factory-startup --python-exit-code 1 --python scripts/assemble_cosmetics.py
           test -s build-output/assembly-report.txt
           grep -q COSMETIC_BUILD_COMPLETE build-output/assembly-report.txt
 
