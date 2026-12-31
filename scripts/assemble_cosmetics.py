@@ -218,63 +218,64 @@ for image_data in bpy.data.images:
     else:
         log(f"TEXTURE NOT FOUND: {image_data.name} ({image_data.filepath})")
 
-# Match the user's in-game blue monkey appearance while retaining the original
-# procedural GILLA Fur shader and its surface detail.
-body_material = bpy.data.materials.get("Gilla_Body")
+# glTF-compatible blue body material using the original albedo image.
+# The custom GILLA Fur node group is Blender-only and exports as flat/white.
+body_material = bpy.data.materials.get('Gilla_Body')
 if body_material:
-    blue = (0.005, 0.09, 0.48, 1.0)
-    body_material.diffuse_color = blue
-    if body_material.use_nodes and body_material.node_tree:
-        fur_group = next(
-            (node for node in body_material.node_tree.nodes
-             if node.type == "GROUP" and node.node_tree and node.node_tree.name == "GILLA Fur"),
-            None
-        )
-        if fur_group:
-            fur_colour = fur_group.inputs.get("Fur Colour")
-            if fur_colour:
-                fur_colour.default_value = blue
-                log(f"BODY TINT: {fur_group.name}.Fur Colour set to royal blue {tuple(fur_colour.default_value)}")
-            else:
-                log("WARNING: GILLA Fur group has no Fur Colour input")
-        else:
-            log("WARNING: GILLA Fur shader group was not found; body shader left intact")
-
-# Create a softly textured brown material for a smooth surface-following belly patch.
-belly_mat = bpy.data.materials.get("Gilla_Belly_Brown")
+    albedo_path = next(iter(player_dir.rglob('Gilla_Albedo.png')), None)
+    if albedo_path is None:
+        raise RuntimeError('Original Gilla_Albedo.png was not found.')
+    albedo_image = bpy.data.images.load(str(albedo_path), check_existing=True)
+    albedo_image.pack()
+    body_material.use_nodes = True
+    body_nodes = body_material.node_tree.nodes
+    body_nodes.clear()
+    body_output = body_nodes.new('ShaderNodeOutputMaterial')
+    body_output.location = (620, 80)
+    body_shader = body_nodes.new('ShaderNodeBsdfPrincipled')
+    body_shader.location = (360, 80)
+    body_shader.inputs['Roughness'].default_value = 0.88
+    body_texture = body_nodes.new('ShaderNodeTexImage')
+    body_texture.location = (-420, 160)
+    body_texture.image = albedo_image
+    body_texture.interpolation = 'Linear'
+    body_tint = body_nodes.new('ShaderNodeMixRGB')
+    body_tint.location = (-40, 160)
+    body_tint.blend_type = 'MULTIPLY'
+    body_tint.inputs[0].default_value = 1.0
+    body_tint.inputs[2].default_value = (0.015, 0.11, 0.62, 1.0)
+    body_material.node_tree.links.new(body_texture.outputs['Color'], body_tint.inputs[1])
+    body_material.node_tree.links.new(body_tint.outputs['Color'], body_shader.inputs['Base Color'])
+    body_material.node_tree.links.new(body_shader.outputs['BSDF'], body_output.inputs['Surface'])
+    body_material.diffuse_color = (0.015, 0.11, 0.62, 1.0)
+    log('BODY GLTF TEXTURE: original albedo loaded and blue tint enabled')
+# Use a packed image texture for the belly; procedural nodes do not export to glTF.
+belly_mat = bpy.data.materials.get('Gilla_Belly_Brown')
 if not belly_mat:
-    belly_mat = bpy.data.materials.new("Gilla_Belly_Brown")
-belly_mat.diffuse_color = (0.12, 0.075, 0.045, 1.0)
+    belly_mat = bpy.data.materials.new('Gilla_Belly_Brown')
+belly_mat.diffuse_color = (0.16, 0.095, 0.055, 1.0)
 belly_mat.use_nodes = True
 belly_nodes = belly_mat.node_tree.nodes
 belly_nodes.clear()
-belly_output = belly_nodes.new("ShaderNodeOutputMaterial")
-belly_output.location = (560, 40)
-belly_shader = belly_nodes.new("ShaderNodeBsdfPrincipled")
-belly_shader.location = (300, 40)
-belly_shader.inputs["Roughness"].default_value = 0.96
-belly_shader.inputs["Base Color"].default_value = (0.13, 0.075, 0.042, 1.0)
-belly_noise = belly_nodes.new("ShaderNodeTexNoise")
-belly_noise.location = (-520, 90)
-belly_noise.inputs["Scale"].default_value = 34.0
-belly_noise.inputs["Detail"].default_value = 2.0
-belly_noise.inputs["Roughness"].default_value = 0.72
-belly_ramp = belly_nodes.new("ShaderNodeValToRGB")
-belly_ramp.location = (-250, 120)
-belly_ramp.color_ramp.elements[0].position = 0.18
-belly_ramp.color_ramp.elements[0].color = (0.045, 0.026, 0.016, 1.0)
-belly_ramp.color_ramp.elements[1].position = 0.82
-belly_ramp.color_ramp.elements[1].color = (0.12, 0.068, 0.041, 1.0)
-belly_bump = belly_nodes.new("ShaderNodeBump")
-belly_bump.location = (60, -170)
-belly_bump.inputs["Strength"].default_value = 0.10
-belly_bump.inputs["Distance"].default_value = 0.009
-belly_mat.node_tree.links.new(belly_noise.outputs["Fac"], belly_ramp.inputs["Fac"])
-belly_mat.node_tree.links.new(belly_ramp.outputs["Color"], belly_shader.inputs["Base Color"])
-belly_mat.node_tree.links.new(belly_noise.outputs["Fac"], belly_bump.inputs["Height"])
-belly_mat.node_tree.links.new(belly_bump.outputs["Normal"], belly_shader.inputs["Normal"])
-belly_mat.node_tree.links.new(belly_shader.outputs["BSDF"], belly_output.inputs["Surface"])
-
+belly_output = belly_nodes.new('ShaderNodeOutputMaterial')
+belly_output.location = (420, 40)
+belly_shader = belly_nodes.new('ShaderNodeBsdfPrincipled')
+belly_shader.location = (160, 40)
+belly_shader.inputs['Roughness'].default_value = 0.94
+belly_texture = belly_nodes.new('ShaderNodeTexImage')
+belly_texture.location = (-180, 80)
+belly_texture.image = bpy.data.images.new('Gilla_Belly_Texture', width=256, height=256, alpha=True)
+belly_pixels = []
+for py in range(256):
+    for px in range(256):
+        wave = (math.sin(px * 0.19 + py * 0.07) + math.sin(py * 0.23 - px * 0.11) + math.sin((px + py) * 0.047)) / 6.0
+        grain = (((px * 17 + py * 31) % 23) / 23.0 - 0.5) * 0.045
+        shade = max(0.0, min(1.0, 0.52 + wave + grain))
+        belly_pixels.extend((0.075 + shade * 0.095, 0.038 + shade * 0.052, 0.020 + shade * 0.030, 1.0))
+belly_texture.image.pixels.foreach_set(belly_pixels)
+belly_texture.image.pack()
+belly_mat.node_tree.links.new(belly_texture.outputs['Color'], belly_shader.inputs['Base Color'])
+belly_mat.node_tree.links.new(belly_shader.outputs['BSDF'], belly_output.inputs['Surface'])
 player_bounds = bounds(player_meshes)
 bounds_text("PLAYER", player_bounds)
 pmin, pmax, pdim = player_bounds
@@ -369,6 +370,11 @@ for ring_index in range(1, len(ring_starts)):
 patch_mesh = bpy.data.meshes.new("Gilla_Belly_Patch_Mesh")
 patch_mesh.from_pydata(patch_vertices, [], patch_faces)
 patch_mesh.materials.append(belly_mat)
+patch_uv = patch_mesh.uv_layers.new(name='BellyUV')
+for poly in patch_mesh.polygons:
+    for loop_index in poly.loop_indices:
+        vertex = patch_mesh.vertices[patch_mesh.loops[loop_index].vertex_index].co
+        patch_uv.data[loop_index].uv = (max(0.0, min(1.0, 0.5 + (vertex.x - patch_center_x) / (2.0 * patch_radius_x))), max(0.0, min(1.0, 0.5 + (vertex.z - patch_center_z) / (2.0 * patch_radius_z))))
 patch_mesh.update()
 belly_patch_obj = bpy.data.objects.new("Gilla_Belly_Patch", patch_mesh)
 bpy.context.scene.collection.objects.link(belly_patch_obj)
