@@ -385,10 +385,17 @@ if same_topology and source_body.data.shape_keys and len(source_body.data.shape_
             target_key.data[index].co = user_body.data.vertices[index].co + (source_point.co - basis.data[index].co)
     log(f'RESTORED SHAPE KEYS: {len(source_keys) - 1}')
 
-# Control test the original official rigged mesh before replacing it.
+# Control test the official rig with any active action/NLA evaluation disabled temporarily.
 source_armature.data.pose_position = 'POSE'
 source_armature_modifier = next((m for m in source_body.modifiers if m.type == 'ARMATURE'), None)
-log(f"ORIGINAL RIG CONTROL: armatures={[o.name for o in player_objects if o.type == 'ARMATURE']}; source_body_parent={source_body.parent.name if source_body.parent else None}; source_armature_modifier={source_armature_modifier.object.name if source_armature_modifier and source_armature_modifier.object else None}; modifier_viewport={source_armature_modifier.show_viewport if source_armature_modifier else None}; modifier_groups={source_armature_modifier.use_vertex_groups if source_armature_modifier else None}")
+control_anim = source_armature.animation_data
+control_saved_action = control_anim.action if control_anim else None
+control_saved_tracks = [(track, track.mute) for track in control_anim.nla_tracks] if control_anim else []
+if control_anim:
+    control_anim.action = None
+    for track, _ in control_saved_tracks:
+        track.mute = True
+log(f"ORIGINAL RIG CONTROL: armatures={[o.name for o in player_objects if o.type == 'ARMATURE']}; source_body_parent={source_body.parent.name if source_body.parent else None}; source_armature_modifier={source_armature_modifier.object.name if source_armature_modifier and source_armature_modifier.object else None}; modifier_viewport={source_armature_modifier.show_viewport if source_armature_modifier else None}; modifier_groups={source_armature_modifier.use_vertex_groups if source_armature_modifier else None}; action={control_saved_action.name if control_saved_action else None}; nla_tracks={len(control_saved_tracks)}")
 if source_armature_modifier:
     control_bone = source_armature.pose.bones.get('upperarm_L')
     if control_bone:
@@ -403,9 +410,11 @@ if source_armature_modifier:
         control_mesh = control_eval.to_mesh()
         control_before = [control_eval.matrix_world @ v.co for v in control_mesh.vertices]
         control_eval.to_mesh_clear()
-        control_bone.rotation_mode = 'QUATERNION'
-        control_bone.rotation_quaternion = Quaternion((0.0, 0.0, 1.0), 1.0)
+        control_bone.rotation_mode = 'XYZ'
+        control_bone.rotation_euler.z += 1.0
+        bpy.context.scene.frame_set(bpy.context.scene.frame_current + 1)
         bpy.context.view_layer.update()
+        control_pose_matrix = control_bone.matrix.copy()
         control_depsgraph = bpy.context.evaluated_depsgraph_get()
         control_eval = source_body.evaluated_get(control_depsgraph)
         control_mesh = control_eval.to_mesh()
@@ -416,8 +425,12 @@ if source_armature_modifier:
         control_bone.rotation_mode = control_mode
         for constraint, old_mute in control_constraints:
             constraint.mute = old_mute
+        for track, was_muted in control_saved_tracks:
+            track.mute = was_muted
+        if control_anim:
+            control_anim.action = control_saved_action
         bpy.context.view_layer.update()
-        log(f"ORIGINAL RIG CONTROL TEST: upperarm_L max_vertex_displacement={control_delta:.6f}")
+        log(f"ORIGINAL RIG CONTROL TEST: upperarm_L max_vertex_displacement={control_delta:.6f}; pose_matrix={tuple(control_pose_matrix.translation)}")
 
 # Replace the source body, keeping its rig, and retain the updated OBJ chest patch.
 bpy.data.objects.remove(source_body, do_unlink=True)
@@ -664,9 +677,16 @@ for title, archive_path, label in COSMETICS:
     final_cosmetic_bounds = bounds(cosmetic_meshes)
     bounds_text(label + " FINAL", final_cosmetic_bounds)
 
-# Validate actual deformation using a strong quaternion rotation and translation.
+# Validate the new OBJ body with armature actions/NLA temporarily disabled.
 scene = bpy.context.scene
 original_frame = scene.frame_current
+arm_anim = source_armature.animation_data
+saved_arm_action = arm_anim.action if arm_anim else None
+saved_arm_tracks = [(track, track.mute) for track in arm_anim.nla_tracks] if arm_anim else []
+if arm_anim:
+    arm_anim.action = None
+    for track, _ in saved_arm_tracks:
+        track.mute = True
 bpy.context.view_layer.update()
 depsgraph = bpy.context.evaluated_depsgraph_get()
 evaluated_body = user_body.evaluated_get(depsgraph)
@@ -682,33 +702,28 @@ saved_mode = pose_test_bone.rotation_mode
 saved_constraints = [(constraint, constraint.mute) for constraint in pose_test_bone.constraints]
 for constraint, old_mute in saved_constraints:
     constraint.mute = True
-pose_test_bone.rotation_mode = 'QUATERNION'
-pose_test_bone.rotation_quaternion = Quaternion((0.0, 0.0, 1.0), 1.0)
+pose_test_bone.rotation_mode = 'XYZ'
+pose_test_bone.rotation_euler.z += 1.0
+scene.frame_set(original_frame + 1)
 bpy.context.view_layer.update()
-bone_matrix_rotation = pose_test_bone.matrix.copy()
+bone_pose_matrix = pose_test_bone.matrix.copy()
 depsgraph = bpy.context.evaluated_depsgraph_get()
 evaluated_body = user_body.evaluated_get(depsgraph)
 evaluated_mesh = evaluated_body.to_mesh()
-after_rotation = [evaluated_body.matrix_world @ vertex.co for vertex in evaluated_mesh.vertices]
+after_pose = [evaluated_body.matrix_world @ vertex.co for vertex in evaluated_mesh.vertices]
 evaluated_body.to_mesh_clear()
-rotation_delta = max(((a - b).length for a, b in zip(before_pose, after_rotation)), default=0.0)
+deformation = max(((a - b).length for a, b in zip(before_pose, after_pose)), default=0.0)
 pose_test_bone.matrix_basis = saved_basis
 pose_test_bone.rotation_mode = saved_mode
-pose_test_bone.location.x += 0.35
-bpy.context.view_layer.update()
-depsgraph = bpy.context.evaluated_depsgraph_get()
-evaluated_body = user_body.evaluated_get(depsgraph)
-evaluated_mesh = evaluated_body.to_mesh()
-after_translation = [evaluated_body.matrix_world @ vertex.co for vertex in evaluated_mesh.vertices]
-evaluated_body.to_mesh_clear()
-translation_delta = max(((a - b).length for a, b in zip(before_pose, after_translation)), default=0.0)
-pose_test_bone.matrix_basis = saved_basis
 for constraint, old_mute in saved_constraints:
     constraint.mute = old_mute
+for track, was_muted in saved_arm_tracks:
+    track.mute = was_muted
+if arm_anim:
+    arm_anim.action = saved_arm_action
 bpy.context.view_layer.update()
 scene.frame_set(original_frame)
-deformation = max(rotation_delta, translation_delta)
-log(f'RIG POSE TEST: bone={pose_test_bone.name}; group_vertices={deform_groups[0][1]}; rotation_delta={rotation_delta:.6f}; translation_delta={translation_delta:.6f}; bone_matrix={tuple(bone_matrix_rotation.translation)}')
+log(f'RIG POSE TEST: bone={pose_test_bone.name}; group_vertices={deform_groups[0][1]}; max_vertex_displacement={deformation:.6f}; pose_matrix={tuple(bone_pose_matrix.translation)}')
 if deformation < 0.0001:
     raise RuntimeError('Rig pose test failed: transferred vertex groups are not deforming the OBJ body.')
 body_armature_modifiers = sum(1 for modifier in user_body.modifiers if modifier.type == 'ARMATURE')
