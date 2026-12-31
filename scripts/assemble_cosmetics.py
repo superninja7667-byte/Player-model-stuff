@@ -525,11 +525,23 @@ if body_material:
     blue_pixels = source_pixels.copy()
     fur_blue = np.empty_like(source_pixels[:, :, :3])
     # Tuned from the in-game screenshot: brighter royal blue, not navy.
-    fur_blue[:, :, 0] = luminance * 0.03
-    fur_blue[:, :, 1] = luminance * 0.66
-    fur_blue[:, :, 2] = luminance * 1.55
+    fur_blue[:, :, 0] = luminance * 0.015
+    fur_blue[:, :, 1] = luminance * 0.76
+    fur_blue[:, :, 2] = luminance * 1.82
     blend_mask = mask[:, :, None]
     blue_pixels[:, :, :3] = source_pixels[:, :, :3] * (1.0 - blend_mask) + fur_blue * blend_mask
+
+    # The original albedo contains a pale oval belly island. Recolor just that
+    # atlas island to fur blue so no white underlayer leaks around the brown patch.
+    yy, xx = np.mgrid[0:height, 0:width]
+    belly_ellipse = (((xx - 682.0) / 145.0) ** 2 + ((yy - 846.0) / 185.0) ** 2) <= 1.08
+    source_chroma = np.max(source_pixels[:, :, :3], axis=2) - np.min(source_pixels[:, :, :3], axis=2)
+    neutral_mask = np.clip((0.24 - source_chroma) / 0.18, 0.0, 1.0)
+    bright_mask = np.clip((luminance - 0.12) / 0.22, 0.0, 1.0)
+    belly_island_mask = (belly_ellipse * neutral_mask * bright_mask)[:, :, None]
+    belly_coverage = float(np.mean(belly_island_mask[:, :, 0] > 0.5))
+    blue_pixels[:, :, :3] = blue_pixels[:, :, :3] * (1.0 - belly_island_mask) + fur_blue * belly_island_mask
+    log(f'BELLY BASE ATLAS FIX: recolored pale torso island only; coverage={belly_coverage:.2%}')
     blue_pixels[:, :, 3] = source_pixels[:, :, 3]
     blue_image = bpy.data.images.new('Gilla_Albedo_Blue', width=width, height=height, alpha=True)
     blue_image.pixels.foreach_set(blue_pixels.ravel())
@@ -551,7 +563,7 @@ if body_material:
     body_texture.interpolation = 'Linear'
     body_material.node_tree.links.new(body_texture.outputs['Color'], body_shader.inputs['Base Color'])
     body_material.node_tree.links.new(body_shader.outputs['BSDF'], body_output.inputs['Surface'])
-    body_material.diffuse_color = (0.025, 0.42, 0.92, 1.0)
+    body_material.diffuse_color = (0.015, 0.48, 0.96, 1.0)
     log(f'BODY BLUE TEXTURE BAKED: {width}x{height}; applied as image texture to OBJ UVs')
     # Ensure the new body uses the original body/eye material slots, replacing
     # only Gilla_Body with the blue atlas and retaining the original eye shader.
@@ -586,7 +598,7 @@ for py in range(256):
         wave = (math.sin(px * 0.19 + py * 0.07) + math.sin(py * 0.23 - px * 0.11) + math.sin((px + py) * 0.047)) / 6.0
         grain = (((px * 17 + py * 31) % 23) / 23.0 - 0.5) * 0.045
         shade = max(0.0, min(1.0, 0.52 + wave + grain))
-        belly_pixels.extend((0.13 + shade * 0.154, 0.081 + shade * 0.102, 0.042 + shade * 0.053, 1.0))
+        belly_pixels.extend((0.13 + shade * 0.154, 0.095 + shade * 0.12, 0.06 + shade * 0.065, 1.0))
 belly_texture.image.pixels.foreach_set(belly_pixels)
 belly_texture.image.filepath_raw = str(OUT / 'Gilla_Belly_Texture.png')
 belly_texture.image.file_format = 'PNG'
@@ -639,10 +651,10 @@ if belly_patch_obj:
     # is too large for the reference, so shrink only the surface-plane axes.
     patch_coords = [vertex.co.copy() for vertex in belly_patch_obj.data.vertices]
     patch_center = sum(patch_coords, Vector((0.0, 0.0, 0.0))) / max(len(patch_coords), 1)
-    patch_scale = 0.64
+    patch_scale_x = 0.75
+    patch_scale_vertical = 0.90
     for vertex in belly_patch_obj.data.vertices:
-        vertex.co.x = patch_center.x + (vertex.co.x - patch_center.x) * patch_scale
-        vertex.co.y = patch_center.y + (vertex.co.y - patch_center.y) * patch_scale
+        vertex.co.x = patch_center.x + (vertex.co.x - patch_center.x) * patch_scale_x
     belly_patch_obj.data.update()
     patch_local = [vertex.co for vertex in belly_patch_obj.data.vertices]
     patch_min_local = Vector((min(v.x for v in patch_local), min(v.y for v in patch_local), min(v.z for v in patch_local)))
@@ -671,17 +683,8 @@ if belly_patch_obj:
     belly_patch_obj.matrix_world = patch_world
     bpy.context.view_layer.update()
 
-    # Conform the resized patch to the skinned torso to remove any pale gap/edge.
-    shrink = belly_patch_obj.modifiers.new('Fit Belly Patch to Torso', 'SHRINKWRAP')
-    shrink.target = body_obj
-    shrink.wrap_method = 'NEAREST_SURFACEPOINT'
-    shrink.offset = 0.0015
-    shrink.show_viewport = True
-    shrink.show_render = True
-    bpy.context.view_layer.update()
-
     player_objects.add(belly_patch_obj)
-    log(f'USER BELLY PATCH RETEXTURED: {len(belly_patch_obj.data.vertices)} verts; UVs=planar; footprint={patch_scale:.2f}; attached to torso; shrinkwrap=on')
+    log(f'USER BELLY PATCH RETEXTURED: {len(belly_patch_obj.data.vertices)} verts; UVs=planar; footprint_x={patch_scale_x:.2f}; footprint_vertical={patch_scale_vertical:.2f}; attached to torso')
 else:
     log('WARNING: OBJ belly patch missing; no replacement patch created.')
 # Find a separate head mesh when possible; otherwise estimate a head region near the top.
