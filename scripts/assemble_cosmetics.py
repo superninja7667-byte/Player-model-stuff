@@ -627,7 +627,8 @@ bpy.context.view_layer.update()
 log(f'RIG POSE TEST: bone={pose_test_bone.name}; transferred_group_vertices={deform_groups[0][1]}; max_vertex_displacement={deformation:.6f}')
 if deformation < 0.0001:
     raise RuntimeError('Rig pose test failed: the transferred deform bone did not move the OBJ mesh.')
-log(f'RIG RESTORED: bones={len(source_armature.data.bones)}; body armature modifiers={sum(1 for modifier in user_body.modifiers if modifier.type == \'ARMATURE\')}; actions={len(bpy.data.actions)}')
+body_armature_modifiers = sum(1 for modifier in user_body.modifiers if modifier.type == 'ARMATURE')
+log(f"RIG RESTORED: bones={len(source_armature.data.bones)}; body armature modifiers={body_armature_modifiers}; actions={len(bpy.data.actions)}")
 # Select only player objects that belong to the active view layer.
 bpy.ops.object.select_all(action="DESELECT")
 visible_player_objects = [
