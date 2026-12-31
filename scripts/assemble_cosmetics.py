@@ -3,6 +3,8 @@ import bpy
 import os
 import zipfile
 import math
+import base64
+import zlib
 import numpy as np
 from pathlib import Path
 from mathutils import Vector, Quaternion
@@ -535,8 +537,15 @@ if body_material:
     # location. Recolor the island itself (not the face) to fur blue, leaving the
     # separate OBJ brown patch as the only chest detail.
     yy, xx = np.mgrid[0:height, 0:width]
-    belly_radius = np.sqrt(((xx - 682.0) / 145.0) ** 2 + ((yy - 846.0) / 185.0) ** 2)
-    belly_island_mask = np.clip((1.04 - belly_radius) / 0.08, 0.0, 1.0)[:, :, None]
+    # Correct chest island position from the OBJ body-face UVs.
+    # (u≈0.333, v≈0.574); image.pixels uses Blender's bottom-up row order.
+    belly_center_x = 675.0
+    belly_center_y = 1225.0
+    belly_radius = (
+        (np.abs(xx - belly_center_x) / 145.0) ** 4
+        + (np.abs(yy - belly_center_y) / 185.0) ** 4
+    ) ** 0.25
+    belly_island_mask = np.clip((1.08 - belly_radius) / 0.06, 0.0, 1.0)[:, :, None]
     belly_coverage = float(np.mean(belly_island_mask[:, :, 0] > 0.5))
     blue_pixels[:, :, :3] = blue_pixels[:, :, :3] * (1.0 - belly_island_mask) + fur_blue * belly_island_mask
     log(f'BELLY BASE ATLAS FIX: recolored torso island to blue; coverage={belly_coverage:.2%}')
@@ -589,46 +598,18 @@ belly_shader.location = (160, 40)
 belly_shader.inputs['Roughness'].default_value = 0.94
 belly_texture = belly_nodes.new('ShaderNodeTexImage')
 belly_texture.location = (-180, 80)
-belly_texture.image = bpy.data.images.new('Gilla_Belly_Texture', width=512, height=512, alpha=True)
-
-def smooth_noise(grid, out_height=512, out_width=512):
-    y = np.linspace(0.0, grid.shape[0] - 1.0, out_height)
-    x = np.linspace(0.0, grid.shape[1] - 1.0, out_width)
-    y0 = np.floor(y).astype(np.int32)
-    x0 = np.floor(x).astype(np.int32)
-    y1 = np.minimum(y0 + 1, grid.shape[0] - 1)
-    x1 = np.minimum(x0 + 1, grid.shape[1] - 1)
-    fy = (y - y0)[:, None]
-    fx = (x - x0)[None, :]
-    top = grid[y0[:, None], x0[None, :]] * (1.0 - fx) + grid[y0[:, None], x1[None, :]] * fx
-    bottom = grid[y1[:, None], x0[None, :]] * (1.0 - fx) + grid[y1[:, None], x1[None, :]] * fx
-    return top * (1.0 - fy) + bottom * fy
-# Reuse the actual fine fur detail from the original albedo's belly island,
-# then tint it warm brown. This preserves the game's real fur grain.
-belly_source_crop = source_pixels[700:985, 570:795, :3]
-belly_source_gray = np.mean(belly_source_crop, axis=2)
-# The belly atlas is warm-tinted rather than neutral gray. Use brightness to
-# discard only dark stray pixels around the crop and preserve the fur's tint.
-belly_valid = belly_source_gray > 0.12
-belly_valid_coverage = float(np.mean(belly_valid))
-if belly_valid_coverage < 0.30:
-    raise RuntimeError(f'Belly fur source crop has too little lit fur: {belly_valid_coverage:.1%}')
-belly_fill = float(np.median(belly_source_gray[belly_valid]))
-belly_source_gray = np.where(belly_valid, belly_source_gray, belly_fill)
-log(f'BELLY SOURCE TEXTURE MASK: valid fur coverage={belly_valid_coverage:.1%}')
-belly_gray_resized = smooth_noise(belly_source_gray, 512, 512)
-belly_gray_median = float(np.median(belly_gray_resized))
-belly_gray_std = max(float(np.std(belly_gray_resized)), 1e-6)
-belly_fur_detail = np.clip((belly_gray_resized - belly_gray_median) / belly_gray_std, -2.0, 2.0)
-belly_fine_rng = np.random.default_rng(20261231)
-belly_fine_grain = belly_fine_rng.normal(0.0, 1.0, (512, 512))
-belly_pixels = np.empty((512, 512, 4), dtype=np.float32)
-belly_pixels[:, :, 0] = (54.0 + belly_fur_detail * 7.0 + belly_fine_grain * 1.4) / 255.0
-belly_pixels[:, :, 1] = (44.0 + belly_fur_detail * 6.0 + belly_fine_grain * 1.2) / 255.0
-belly_pixels[:, :, 2] = (35.0 + belly_fur_detail * 5.0 + belly_fine_grain * 1.0) / 255.0
-belly_pixels[:, :, 3] = 1.0
-
-belly_texture.image.pixels.foreach_set(belly_pixels.ravel())
+belly_texture.image = bpy.data.images.new('Gilla_Belly_Texture', width=87, height=124, alpha=False)
+# Exact fur texture sampled from the user's in-game player screenshot.
+BELLY_REFERENCE_TEXTURE_ZLIB_B64 = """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"""
+belly_reference_rgb = np.frombuffer(
+    zlib.decompress(base64.b64decode(BELLY_REFERENCE_TEXTURE_ZLIB_B64)),
+    dtype=np.uint8
+).reshape((124, 87, 3)).astype(np.float32) / 255.0
+belly_reference_rgb = np.flipud(belly_reference_rgb).copy()
+belly_reference_rgba = np.ones((124, 87, 4), dtype=np.float32)
+belly_reference_rgba[:, :, :3] = belly_reference_rgb
+belly_texture.image.pixels.foreach_set(belly_reference_rgba.ravel())
+log("BELLY TEXTURE: sampled directly from the supplied in-game screenshot; 87x124; no synthetic pattern")
 belly_texture.image.filepath_raw = str(OUT / 'Gilla_Belly_Texture.png')
 belly_texture.image.file_format = 'PNG'
 belly_texture.image.save()
@@ -676,13 +657,21 @@ else:
 belly_patch_obj = user_belly_patch
 body_obj = user_body
 if belly_patch_obj:
-    # Preserve the OBJ's original full oval and lift it slightly off the torso
-    # surface; its previous depth was almost exactly flush with the body mesh.
-    patch_front_offset = 0.018
+    # Match the reference's slightly narrower, rounded-rectangle chest patch.
+    patch_coords = [vertex.co.copy() for vertex in belly_patch_obj.data.vertices]
+    patch_center = sum(patch_coords, Vector((0.0, 0.0, 0.0))) / max(len(patch_coords), 1)
+    half_x = max(abs(v.x - patch_center.x) for v in patch_coords)
+    half_y = max(abs(v.y - patch_center.y) for v in patch_coords)
+    patch_scale_x = 0.84
+    patch_scale_y = 0.96
     for vertex in belly_patch_obj.data.vertices:
-        vertex.co.z += patch_front_offset
+        nx = (vertex.co.x - patch_center.x) / max(half_x, 1e-8)
+        ny = (vertex.co.y - patch_center.y) / max(half_y, 1e-8)
+        vertex.co.x = patch_center.x + math.copysign(abs(nx) ** 0.82, nx) * half_x * patch_scale_x
+        vertex.co.y = patch_center.y + math.copysign(abs(ny) ** 0.90, ny) * half_y * patch_scale_y
+        vertex.co.z += 0.018
     belly_patch_obj.data.update()
-    log(f'BELLY PATCH SURFACE OFFSET: +{patch_front_offset:.3f} OBJ depth units; original oval size preserved')
+    log(f'BELLY PATCH FIT: rounded-rectangle; scale_x={patch_scale_x:.2f}; scale_y={patch_scale_y:.2f}; center preserved; lifted 0.018')
     patch_local = [vertex.co for vertex in belly_patch_obj.data.vertices]
     patch_min_local = Vector((min(v.x for v in patch_local), min(v.y for v in patch_local), min(v.z for v in patch_local)))
     patch_max_local = Vector((max(v.x for v in patch_local), max(v.y for v in patch_local), max(v.z for v in patch_local)))
